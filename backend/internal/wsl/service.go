@@ -12,6 +12,7 @@ import (
 	"github.com/w89588/dbx-plugin-wsl/internal/apperr"
 	"github.com/w89588/dbx-plugin-wsl/internal/execx"
 	"github.com/w89588/dbx-plugin-wsl/internal/jobs"
+	"github.com/w89588/dbx-plugin-wsl/internal/targetname"
 )
 
 // Service implements the distribution side of the contract.
@@ -125,11 +126,14 @@ func isWSLError(result execx.Result) bool {
 	)
 }
 
-// validateName rejects empty or control-character distribution names.
+// validateName rejects empty, option-like, or control-character distribution names.
 func validateName(value string) (string, *apperr.Error) {
 	name := strings.TrimSpace(value)
 	if name == "" {
 		return "", apperr.InvalidParams("name 不能为空", "请提供发行版名称", "")
+	}
+	if targetname.IsOption(name) {
+		return "", apperr.InvalidParams("name 不合法", "发行版名称不能以 - 开头", "")
 	}
 	if len(name) > 256 || strings.ContainsAny(name, "\r\n\t\x00") {
 		return "", apperr.InvalidParams("name 不合法", "发行版名称长度需在 1-256 之间且不能包含控制字符", "")

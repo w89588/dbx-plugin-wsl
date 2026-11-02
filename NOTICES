@@ -1,0 +1,7 @@
+WSL Manager
+
+This distribution includes the DBX Go plugin SDK from https://github.com/t8y2/dbx,
+licensed under Apache License 2.0. See LICENSE for the license text.
+
+The native executable includes the Go runtime and standard library. Their
+license is reproduced in third_party_licenses/go/LICENSE.

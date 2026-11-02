@@ -27,7 +27,7 @@ WSL 管理器通过 DBX 的插件 MCP 桥公开五个工具，覆盖 **85 个管
 
 使用五个工具而非逐个暴露 85 个方法，避免 DBX 每插件最多 64 个工具导致后面的管理能力被截断。`paramsJson` 使用 JSON 对象字符串，兼容宿主和不同模型对嵌套 Schema 的简化；具体字段由现有 Go 参数类型生成，通过 `wsl_describe` 查询，语义必填和取值范围仍由原服务校验。省略 `paramsJson` 等价于 `{}`。
 
-`wsl/distros/info` 和 `wsl/distros/wslconf` 会启动停止中的发行版，必须使用 `wsl_manage` 或 `wsl_write`。`wsl_manage` 严格限制方法白名单；后台日志跟随、事件订阅及任务取消仍需 `wsl_write`。停止或重启可能中断服务，须确认具体目标。旧客户端仍可通过 `wsl_write` 调用原方法，但该工具现声明为 `full`，需要用户重新检查授权。
+`wsl/distros/info` 和 `wsl/distros/wslconf` 会启动停止中的发行版，必须使用 `wsl_manage` 或 `wsl_write`。`wsl_manage` 严格限制方法白名单；后台日志跟随、事件订阅及任务取消仍需 `wsl_write`。发行版名称和容器 ID 去除首尾空白后不能以 `-` 开头；RPC 和页面操作也遵循此限制。停止或重启可能中断服务，须确认具体目标。旧客户端仍可通过 `wsl_write` 调用原方法，但该工具现声明为 `full`，需要用户重新检查授权。
 
 ## 调用示例
 

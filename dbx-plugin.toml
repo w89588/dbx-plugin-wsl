@@ -6,4 +6,4 @@ directory = "backend"
 binary = "dbx-plugin-wsl-manager"
 
 [package]
-include = ["assets", "ui"]
+include = ["assets", "ui", "LICENSE", "NOTICES", "third_party_licenses"]

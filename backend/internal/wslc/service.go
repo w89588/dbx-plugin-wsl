@@ -13,6 +13,7 @@ import (
 	"github.com/w89588/dbx-plugin-wsl/internal/apperr"
 	"github.com/w89588/dbx-plugin-wsl/internal/execx"
 	"github.com/w89588/dbx-plugin-wsl/internal/jobs"
+	"github.com/w89588/dbx-plugin-wsl/internal/targetname"
 )
 
 // Service implements the wslc side of the contract.
@@ -135,6 +136,9 @@ func requireID(value string) (string, *apperr.Error) {
 	id := strings.TrimSpace(value)
 	if id == "" {
 		return "", apperr.InvalidParams("id 不能为空", "请提供容器 ID 或名称", "")
+	}
+	if targetname.IsOption(id) {
+		return "", apperr.InvalidParams("id 不合法", "容器 ID 或名称不能以 - 开头", "")
 	}
 	if len(id) > 256 || strings.ContainsAny(id, "\r\n\t\x00") {
 		return "", apperr.InvalidParams("id 不合法", "请检查容器 ID", "")

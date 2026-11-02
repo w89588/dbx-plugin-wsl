@@ -26,7 +26,7 @@ Tag 注释、Release 标题与说明、PR 标题与正文默认使用中文；�
    npx --yes @dbx-app/plugin-cli@0.1.9 package .
    ```
 
-   产物：`dist/<plugin-id>-<version>-windows-x64.dbxp` 与同名 `.artifact.json`。运行 `node tools/verify-release-build.mjs`，检查包内身份、VCS 提交、干净构建标志及文件校验值；随后执行包内回归测试。任何源码变更都必须重新提交和构建。
+   产物：`dist/<plugin-id>-<version>-windows-x64.dbxp` 与同名 `.artifact.json`。运行 `node tools/verify-release-build.mjs`，检查包内身份、许可证及第三方声明、VCS 提交、干净构建标志及文件校验值；随后执行包内回归测试。任何源码变更都必须重新提交和构建。
 
    本流程确保源码与构建提交可追溯；不以此宣称不同机器/工具链生成的 ZIP 必然逐字节一致。
 

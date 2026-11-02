@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	dbxpluginsdk "github.com/t8y2/dbx/plugins/sdk/go/dbx-plugin-sdk"
 	"github.com/w89588/dbx-plugin-wsl/internal/apperr"
+	"github.com/w89588/dbx-plugin-wsl/internal/targetname"
 	"io"
 	"reflect"
 	"strings"
@@ -199,7 +200,7 @@ func (h *Handler) mcpCall(raw json.RawMessage, emitter *dbxpluginsdk.Emitter) (a
 			ID   string `json:"id"`
 		}
 		_ = json.Unmarshal(params, &target)
-		if strings.HasPrefix(strings.TrimSpace(target.Name), "-") || strings.HasPrefix(strings.TrimSpace(target.ID), "-") {
+		if targetname.IsOption(target.Name) || targetname.IsOption(target.ID) {
 			return invalid("目标名称或 ID 不能以 - 开头")
 		}
 	}

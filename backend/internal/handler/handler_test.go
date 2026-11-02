@@ -86,6 +86,31 @@ func TestInvalidParams(t *testing.T) {
 	}
 }
 
+func TestRPCRejectsOptionLikeTargetsBeforeExecution(t *testing.T) {
+	calls := 0
+	h := New(&fakeExecutor{run: func(_ context.Context, _ execx.Request) (execx.Result, error) {
+		calls++
+		return execx.Result{ExitCode: 0}, nil
+	}})
+	for _, tc := range []struct{ method, params string }{
+		{"wsl/distros/start", `{"name":" --help"}`},
+		{"wsl/distros/info", `{"name":"-x"}`},
+		{"wslc/containers/stop", `{"id":" --all"}`},
+		{"wslc/containers/start", `{"id":"-x"}`},
+	} {
+		_, pluginError := call(t, h, tc.method, tc.params)
+		if code := errorCode(t, pluginError); code != "INVALID_PARAMS" {
+			t.Fatalf("%s: expected INVALID_PARAMS, got %q", tc.method, code)
+		}
+	}
+	if calls != 0 {
+		t.Fatalf("invalid targets executed %d commands", calls)
+	}
+	if _, pluginError := call(t, h, "wslc/containers/start", `{"id":" example "}`); pluginError != nil || calls != 1 {
+		t.Fatalf("valid container target failed: %#v, calls=%d", pluginError, calls)
+	}
+}
+
 func TestSystemInfoDegradesGracefully(t *testing.T) {
 	h := New(&fakeExecutor{resolveErr: errors.New("missing")})
 	result, pluginError := call(t, h, "system/info", "null")
