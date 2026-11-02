@@ -31,8 +31,10 @@ async function invoke(tool, args={}) {
 try {
  const init=await result('plugin/initialize',{host:{protocolVersions:[1]}});
  assert.equal(init.plugin.version,manifest.version);assert(init.capabilities.includes('mcp'));
- const listing=await result('mcp/tools');assert.equal(listing.tools.length,4);
+ const listing=await result('mcp/tools');assert.equal(listing.tools.length,5);
  const mcp=manifest.contributions.find(c=>c.type==='mcp');assert.equal(mcp.external_tools,true);
+ assert.deepEqual(Object.fromEntries(listing.tools.map(t=>[t.name,mcp.tools[t.name]?.access])),{wsl_connections:'read',wsl_describe:'read',wsl_read:'read',wsl_manage:'write',wsl_write:'full'});
+ for(const method of ['wsl/distros/exec','wsl/distros/unregister','jobs/cancel']) { const blocked=await invoke('wsl_manage',{method,paramsJson:'{}'});assert.equal(blocked.envelope.isError,true); }
  const described=await invoke('wsl_describe');assert.equal(described.payload.methods.length,(readFileSync(join(root,'backend/internal/handler/mcp_catalog.go'),'utf8').match(/\{"[^"]+", (?:true|false),/g)||[]).length);
  const names=new Set(described.payload.methods.map(m=>m.method));
  for(const method of ['wsl/distros/exec','wslc/containers/exec','wslc/registry/login','jobs/get'])assert(names.has(method));
@@ -43,7 +45,7 @@ try {
    assert.equal(rejected.envelope.isError,true,'read-only diagnostics allowed');
    assert.equal(rejected.payload.error.code,'INVALID_PARAMS');
  }
- const diagnostic=await invoke('wsl_write',{method:'diagnostics/run',paramsJson:'{}'});
+ const diagnostic=await invoke('wsl_manage',{method:'diagnostics/run',paramsJson:'{}'});
  assert.equal(diagnostic.envelope.isError,false);
  assert.equal(diagnostic.payload.redacted,true);
  assert(diagnostic.payload.checks.some(c=>c.id==='registry'&&c.status==='skipped'));

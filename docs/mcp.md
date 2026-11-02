@@ -1,30 +1,33 @@
 # AI / MCP 接入
 
-WSL 管理器 0.1.3 通过 DBX 的插件 MCP 桥公开四个工具，覆盖 **85 个管理 RPC 接口**（两个资源订阅接口仅供 UI 使用）。MCP 使用宿主桥，不启动独立服务端口，不需要插件 API Key。模板凭据与注册表登录的处理见下文安全说明。
+WSL 管理器通过 DBX 的插件 MCP 桥公开五个工具，覆盖 **85 个管理 RPC 接口**（两个资源订阅接口仅供 UI 使用）。MCP 使用宿主桥，不启动独立服务端口，不需要插件 API Key。模板凭据与注册表登录的处理见下文安全说明。
 
 ## 安装与启用
 
-1. 安装本版本 `.dbxp`，不再用 `engines.dbx` 人为限定产品版本。当前 MCP 声明从 **DBX 0.6.27** 开始可解析，0.6.26 及更早的解析器不识别该类型，详见[兼容性证据](compatibility.md)。GitHub Release 为未签名候选包，本地安装需允许未签名开发包；官方商店版本由维护者审核签名。
+1. 安装本版本 `.dbxp`，需要 **DBX 0.6.59 或更新版本**。旧版解析器不识别本版新增的工具权限声明，详见[兼容性证据](compatibility.md)。GitHub Release 为未签名候选包，本地安装需允许未签名开发包；官方商店版本由维护者审核签名。
 2. 使用 DBX 自带的 MCP 配置/安装入口，将 **DBX MCP 服务**连接到 AI 客户端。沿用 DBX 生成的配置和当前 Windows 用户的数据目录。
-3. 重连 MCP 客户端并刷新工具列表。插件 Manifest 已声明 `external_tools:true`，兼容的宿主会发现 `dbx_wsl__wsl_connections`、`dbx_wsl__wsl_describe`、`dbx_wsl__wsl_read`、`dbx_wsl__wsl_write`。
-4. 查询能力使用只读工具；需要修改或运行诊断探测时，在 DBX MCP 策略及客户端中允许对应写工具。宿主只读策略优先，插件不能放宽宿主策略。
+3. 在 DBX「设置 → MCP Server → 能力 → WSL Manager」开启插件，按需设置授权上限并启用所需工具：只查阅选「只读」；常规启停和诊断选「读写」；任意命令、删除、配置修改等选「完全（含高危）」。新增或权限升高的写入工具可能需要再次确认。实际调用还受 DBX 资源权限、全局策略和客户端限制；这些设置不会自动授予具体操作的用户同意。
+4. 重连 MCP 客户端并刷新工具列表。调用前先查询 `wsl_describe` 的 `access` 和 `tool`，并就具体目标及副作用征得用户授权。需要完全权限时，在 DBX 的调用安全设置中按需启用高风险调用人工确认；宿主不可用时，要求确认的调用会被拒绝。
 
 **内置 AI 的当前限制**：核对 DBX 0.6.55 发布时的插件桥实现，内置 AI 仅发现已打开的连接型插件；WSL 管理器是工作台型插件，尚无连接提供者，所以本版本使用外部 DBX MCP 接入。Manifest 的 `ai_tools:true` 声明了允许接入意图，但不会让内置 AI 绕过上述发现规则。
 
 **连接含义**：`wsl_connections` 返回当前 Windows 用户已安装的 WSL 发行版（含停止的发行版），不是 DBX 数据库连接，也不是远程 SSH 连接。WSLC 容器另用 `wslc/containers/list` 查询。运行身份就是启动 DBX MCP 的 Windows 用户；宿主传入的 lifecycle 不会改变本机执行身份。
 
-## 四个工具
+## 五个工具
 
-| 插件工具名 | 用途 | 只读 |
+| 插件工具名 | 用途 | DBX 权限 |
 | --- | --- | --- |
-| `wsl_connections` | 列出 WSL 发行版名称、运行状态、版本、默认发行版、磁盘路径 | 是 |
-| `wsl_describe` | 列出全部方法，或查询一个方法的参数类型 | 是 |
-| `wsl_read` | 状态、配置、发行版/容器详情、镜像/卷/网络/会话、日志快照、任务查询 | 是 |
-| `wsl_write` | 启停/创建/删除、导入导出、命令及文件读写、配置、镜像、网络、注册表、任务取消 | 否 |
+| `wsl_connections` | 列出 WSL 发行版名称、运行状态、版本、默认发行版、磁盘路径 | read |
+| `wsl_describe` | 列出全部方法、参数类型和权限级别 | read |
+| `wsl_read` | 状态、配置、容器详情、镜像/卷/网络/会话、日志快照、任务查询 | read |
+| `wsl_manage` | 白名单：发行版启停、设默认、详情和 wsl.conf；容器启停/重启；诊断探测 | write |
+| `wsl_write` | 全部管理方法，包括任意命令、删除、配置修改、任务取消 | full |
 
 外部 MCP 工具名增加 `dbx_wsl__` 前缀。`mcp/tools` 与 `mcp/call` 是 DBX 与插件之间的协议方法，不是另一个独立 MCP 服务地址。
 
-使用四个稳定工具而非逐个暴露 85 个方法，避免 DBX 每插件最多 64 个工具导致后面的管理能力被截断。`paramsJson` 使用 JSON 对象字符串，兼容宿主和不同模型对嵌套 Schema 的简化；具体字段由现有 Go 参数类型生成，通过 `wsl_describe` 查询，语义必填和取值范围仍由原服务校验。省略 `paramsJson` 等价于 `{}`。
+使用五个工具而非逐个暴露 85 个方法，避免 DBX 每插件最多 64 个工具导致后面的管理能力被截断。`paramsJson` 使用 JSON 对象字符串，兼容宿主和不同模型对嵌套 Schema 的简化；具体字段由现有 Go 参数类型生成，通过 `wsl_describe` 查询，语义必填和取值范围仍由原服务校验。省略 `paramsJson` 等价于 `{}`。
+
+`wsl/distros/info` 和 `wsl/distros/wslconf` 会启动停止中的发行版，必须使用 `wsl_manage` 或 `wsl_write`。`wsl_manage` 严格限制方法白名单；后台日志跟随、事件订阅及任务取消仍需 `wsl_write`。停止或重启可能中断服务，须确认具体目标。旧客户端仍可通过 `wsl_write` 调用原方法，但该工具现声明为 `full`，需要用户重新检查授权。
 
 ## 调用示例
 
@@ -49,7 +52,7 @@ WSL 管理器 0.1.3 通过 DBX 的插件 MCP 桥公开四个工具，覆盖 **85
 启动指定发行版：
 
 ```json
-{"name":"dbx_wsl__wsl_write","arguments":{"method":"wsl/distros/start","paramsJson":"{\"name\":\"Debian\"}"}}
+{"name":"dbx_wsl__wsl_manage","arguments":{"method":"wsl/distros/start","paramsJson":"{\"name\":\"Debian\"}"}}
 ```
 
 在发行版里执行命令（WSL 的 `command` 是字符串；这是具备任意读写能力的写工具）：
@@ -121,4 +124,4 @@ node tests/sidecar-idle.mjs
 
 ## 诊断的 MCP 授权要求（0.1.3）
 
-`diagnostics/run` 可以向指定注册表发送 HTTPS 请求，并短暂绑定指定本机端口，因此统一归入 `wsl_write`，需要获得具体诊断目标的授权。`wsl_read` 始终拒绝该方法，包括空参数、仅本机检查和未填写注册表的情况；拒绝发生在诊断执行前，不会启动工具检查或发出探测请求。原先通过 `wsl_read` 调用诊断的客户端需迁移到 `wsl_write`。页面中的手动诊断入口和报告格式不变。
+`diagnostics/run` 可以向指定注册表发送 HTTPS 请求，并短暂绑定指定本机端口，因此归入 `wsl_manage`（也可使用 `wsl_write`），需要获得具体诊断目标的授权。`wsl_read` 始终拒绝该方法，包括空参数、仅本机检查和未填写注册表的情况；拒绝发生在诊断执行前，不会启动工具检查或发出探测请求。原先通过 `wsl_read` 调用诊断的客户端需迁移到 `wsl_manage` 或 `wsl_write`。页面中的手动诊断入口和报告格式不变。

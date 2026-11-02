@@ -46,6 +46,19 @@ func mcpSchema(t reflect.Type) map[string]any {
 	}
 }
 
+// Only these bounded operations are available under DBX's ordinary write ceiling.
+// Everything else that mutates state defaults to full, including future methods.
+func mcpOrdinaryWrite(method string) bool {
+	switch method {
+	case "wsl/distros/start", "wsl/distros/terminate", "wsl/distros/setDefault",
+		"wsl/distros/info", "wsl/distros/wslconf", "wslc/containers/start",
+		"wslc/containers/stop", "wslc/containers/restart", "diagnostics/run":
+		return true
+	default:
+		return false
+	}
+}
+
 func mcpTools() any {
 	tool := func(name, description string, readOnly bool, props map[string]any, required []string) any {
 		return map[string]any{"name": name, "description": description,
@@ -56,9 +69,10 @@ func mcpTools() any {
 	params := map[string]any{"type": "string", "description": "JSON-encoded parameters object; default {}. Use wsl_describe for fields/types. WSL exec command is a string; WSLC exec command is a string array."}
 	return map[string]any{"tools": []any{
 		tool("wsl_connections", "List this Windows user's WSL distribution connections with name, state, default, WSL version and disk paths. Use names with wsl/distros/*. WSLC containers are listed separately with wsl_read method=wslc/containers/list.", true, map[string]any{}, []string{}),
-		tool("wsl_describe", "Discover all WSL Manager read/write RPC methods or get one method's parameter schema. Omit method to list. Call before wsl_read/wsl_write. Long operations return jobId; jobs/get retrieves final status/output, jobs/cancel cancels. Data belongs to the Windows user running DBX.", true, map[string]any{"method": method}, []string{}),
-		tool("wsl_read", "Query WSL distributions/connections, WSLC containers, images, volumes, networks, sessions, status, configuration and jobs. Use wsl_describe for exact methods and paramsJson. Logs require follow=false. Exec, terminal launches and event subscriptions require wsl_write.", true, map[string]any{"method": method, "paramsJson": params}, []string{"method"}),
-		tool("wsl_write", "Full WSL/WSLC management: install/import/export/start/stop/delete distributions, execute commands and read/write files, run/exec/remove containers, manage images/volumes/networks/registry credentials, configuration/idle policy and jobs. Get exact parameters from wsl_describe. Destructive operations can permanently delete data. Long operations return jobId, NOT completion; poll jobs/get. Registry passwords go only to stdin, but host/client may retain tool arguments. Logs follow=true uses this tool. Diagnostics (diagnostics/run) also require this tool because they can probe user-specified registry hosts and local ports, even when no targets are supplied. Requires host write authorization.", false, map[string]any{"method": method, "paramsJson": params}, []string{"method"}),
+		tool("wsl_describe", "Discover all WSL Manager read/write RPC methods or get one method's parameter schema. Omit method to list. Call before wsl_read/wsl_manage/wsl_write. Long operations return jobId; jobs/get retrieves final status/output, jobs/cancel cancels. Data belongs to the Windows user running DBX.", true, map[string]any{"method": method}, []string{}),
+		tool("wsl_read", "Query WSL distributions/connections, WSLC containers, images, volumes, networks, sessions, status, configuration and jobs. Use wsl_describe for exact methods and paramsJson. Logs require follow=false. Distro info and wsl.conf may start the distro and require wsl_manage; exec, terminal launches and event subscriptions require wsl_write.", true, map[string]any{"method": method, "paramsJson": params}, []string{"method"}),
+		tool("wsl_manage", "Ordinary write operations only: start/terminate a distribution, set its default, read distro info or wsl.conf (may start it), start/stop/restart a container, or run diagnostics. Stop/restart can interrupt workloads; diagnostics may probe specified hosts or bind local ports. Obtain authorization for the specific target and action. Use wsl_describe for parameters. Arbitrary commands, deletion, configuration changes and job cancellation require wsl_write.", false, map[string]any{"method": method, "paramsJson": params}, []string{"method"}),
+		tool("wsl_write", "Full WSL/WSLC management: install/import/export/start/stop/delete distributions, execute commands and read/write files, run/exec/remove containers, manage images/volumes/networks/registry credentials, configuration/idle policy and jobs. Get exact parameters from wsl_describe. Destructive operations can permanently delete data. Long operations return jobId, NOT completion; poll jobs/get. Registry passwords go only to stdin, but host/client may retain tool arguments. Logs follow=true uses this tool. Diagnostics (diagnostics/run) can also use wsl_manage. Requires host full access and authorization for the specific action.", false, map[string]any{"method": method, "paramsJson": params}, []string{"method"}),
 	}}
 }
 
@@ -133,7 +147,7 @@ func (h *Handler) mcpCall(raw json.RawMessage, emitter *dbxpluginsdk.Emitter) (a
 			"system/config/write target 为 wslconfig 或 wslc，须先读取并传入 expectedRevision，备份且检测版本冲突；保活设置用 system/wsl/idle/write 并传 expectedRevision。",
 			"exec 和 console/run 可以执行任意命令与文件读写，始终归入写工具；先取得用户对具体操作的授权。",
 		}}, nil), nil
-	case "wsl_read", "wsl_write":
+	case "wsl_read", "wsl_manage", "wsl_write":
 		if err := strictJSON(args, &arguments); err != nil {
 			return invalid("工具参数不合法")
 		}
@@ -172,7 +186,22 @@ func (h *Handler) mcpCall(raw json.RawMessage, emitter *dbxpluginsdk.Emitter) (a
 		readOnly = !logs.Follow
 	}
 	if request.Tool == "wsl_read" && !readOnly {
-		return invalid("此方法执行写操作或创建任务，请使用 wsl_write")
+		return invalid("此方法有副作用；请通过 wsl_describe 查看所需权限并使用相应工具")
+	}
+	if request.Tool == "wsl_manage" && !mcpOrdinaryWrite(selected.Method) {
+		return invalid("此方法不属于普通写入白名单；请使用 wsl_read 或取得完全权限后使用 wsl_write")
+	}
+	// An identifier beginning with '-' could be interpreted by the CLI as an
+	// option (for example a bulk-operation flag), not as the authorized target.
+	if request.Tool == "wsl_manage" && arguments.Method != "diagnostics/run" {
+		var target struct {
+			Name string `json:"name"`
+			ID   string `json:"id"`
+		}
+		_ = json.Unmarshal(params, &target)
+		if strings.HasPrefix(strings.TrimSpace(target.Name), "-") || strings.HasPrefix(strings.TrimSpace(target.ID), "-") {
+			return invalid("目标名称或 ID 不能以 - 开头")
+		}
 	}
 	result, appErr := h.dispatch(context.Background(), selected.Method, params, emitter)
 	if appErr == nil {

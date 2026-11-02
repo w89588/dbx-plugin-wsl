@@ -8,7 +8,7 @@ import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 const run=(cmd,args,options={})=>execFileSync(cmd,args,{windowsHide:true,encoding:'utf8',...options});
 const manifest=JSON.parse(readFileSync('manifest.json','utf8'));
-assert(!Object.hasOwn(manifest.engines,'dbx'),'Do not restore an arbitrary DBX product-version gate');
+assert.equal(manifest.engines.dbx, '>=0.6.59', 'MCP tool declarations require DBX 0.6.59');
 const versions=JSON.parse(readFileSync('tests/fixtures/host-compatibility.json','utf8'));
 const root=resolve('tests/tmp/host-compatibility');mkdirSync(join(root,'src'),{recursive:true});
 for(const [i,v] of versions.entries()){
@@ -31,7 +31,7 @@ serde_json = "1"
 semver = "1"
 `);
 writeFileSync(join(root,'src/main.rs'),`#![allow(dead_code)]
-mod host0; mod host1; mod host2;
+mod host0; mod host1; mod host2; mod host3;
 fn main() {
  let dir=std::path::PathBuf::from(std::env::args().nth(1).unwrap());
  let raw=std::fs::read_to_string(dir.join("manifest.json")).unwrap();
@@ -39,22 +39,17 @@ fn main() {
  assert!(old.is_err(), "0.6.26 should reject the unsupported MCP declaration");
  let error=old.unwrap_err().to_string(); assert!(error.contains("mcp"), "{error}");
  println!("PASS 0.6.26 boundary: {error}");
- let current:host1::PluginManifest=serde_json::from_str(&raw).unwrap();
- let result=current.compatibility(&dir,"0.6.27");
- assert!(result.compatible,"0.6.27: {:?}",result.errors);
+ let old27=serde_json::from_str::<host1::PluginManifest>(&raw).unwrap_err().to_string();
+ assert!(old27.contains("unknown field"), "{old27}");
+ println!("PASS 0.6.27 rejects unsupported MCP tool declarations");
+ let old55=serde_json::from_str::<host2::PluginManifest>(&raw).unwrap_err().to_string();
+ assert!(old55.contains("unknown field"), "{old55}");
+ println!("PASS 0.6.55 rejects unsupported MCP tool declarations");
+ let current:host3::PluginManifest=serde_json::from_str(&raw).unwrap();
+ let result=current.compatibility(&dir,"0.6.59");
+ assert!(result.compatible,"0.6.59: {:?}",result.errors);
  assert!(!current.external_tools_excluded());
- println!("PASS 0.6.27 actual host parser and compatibility rules: package entrypoints, permissions, contributions, Host API; MCP enabled");
- let mut control:serde_json::Value=serde_json::from_str(&raw).unwrap();
- control["engines"]["dbx"]=serde_json::json!(">=0.6.55");
- let prior:host1::PluginManifest=serde_json::from_value(control).unwrap();
- let blocked=prior.compatibility(&dir,"0.6.27");
- assert!(!blocked.compatible && blocked.errors.iter().any(|e|e.contains("requires DBX")));
- println!("PASS control: previous >=0.6.55 gate rejects an otherwise compatible 0.6.27 host");
- let latest:host2::PluginManifest=serde_json::from_str(&raw).unwrap();
- let result=latest.compatibility(&dir,"0.6.55");
- assert!(result.compatible,"0.6.55: {:?}",result.errors);
- assert!(!latest.external_tools_excluded());
- println!("PASS 0.6.55 actual host parser and compatibility rules; MCP enabled");
+ println!("PASS 0.6.59 actual parser and compatibility rules; MCP enabled");
 }
 `);
 const pkg=resolve(`dist/com.dbx.wsl-${manifest.version}-windows-x64.dbxp`);

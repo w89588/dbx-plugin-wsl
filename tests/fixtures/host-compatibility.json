@@ -14,5 +14,10 @@
     "version": "0.6.55",
     "commit": "aa79f4028f39166e176c7b5dc27ed18853ca3a8f",
     "sha256": "ce4a275c6f0b90a0abadfe120d05a86986c91d55ccc286e4f52c23bb2ae5ef30"
+  },
+  {
+    "version": "0.6.59",
+    "commit": "cb49766810d49f5d62773fa0f837b878c67a02fe",
+    "sha256": "b6f8aefa87a1d28319c385b7acb4120fbe3766309e97318bd5bf38d98abd6e6d"
   }
 ]

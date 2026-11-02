@@ -3,14 +3,15 @@
   "manifest_version": 1,
   "id": "com.dbx.wsl",
   "name": "WSL Manager",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "publisher": "w89588",
   "description": "Visual manager for WSL distributions (wsl) and WSL containers (wslc) on Windows.",
   "icon": "assets/plugin.svg",
   "source": "https://github.com/w89588/dbx-plugin-wsl",
   "homepage": "https://github.com/w89588/dbx-plugin-wsl",
   "engines": {
-    "host_api": "1"
+    "host_api": "1",
+    "dbx": ">=0.6.59"
   },
   "permissions": [
     "host.workbench",
@@ -75,7 +76,24 @@
       "id": "com.dbx.wsl.mcp",
       "description": "Read and manage local WSL distributions, containers, images, volumes, networks, configuration and jobs.",
       "ai_tools": true,
-      "external_tools": true
+      "external_tools": true,
+      "tools": {
+        "wsl_connections": {
+          "access": "read"
+        },
+        "wsl_describe": {
+          "access": "read"
+        },
+        "wsl_read": {
+          "access": "read"
+        },
+        "wsl_manage": {
+          "access": "write"
+        },
+        "wsl_write": {
+          "access": "full"
+        }
+      }
     }
   ],
   "localizations": {

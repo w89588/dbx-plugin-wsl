@@ -91,12 +91,12 @@ func TestMCPDiscoveryDoesNotExecuteAndSchemaTypes(t *testing.T) {
 		t.Fatal(rpcErr)
 	}
 	tools := result.(map[string]any)["tools"].([]any)
-	if len(tools) != 4 {
+	if len(tools) != 5 {
 		t.Fatal(len(tools))
 	}
 	for _, entry := range tools {
 		tool := entry.(map[string]any)
-		if tool["annotations"].(map[string]any)["readOnlyHint"] != (tool["name"] != "wsl_write") {
+		if tool["annotations"].(map[string]any)["readOnlyHint"] != (tool["name"] != "wsl_write" && tool["name"] != "wsl_manage") {
 			t.Fatal(tool)
 		}
 	}
@@ -145,7 +145,7 @@ func TestMCPReadsWritesAndExitStatus(t *testing.T) {
 	if env["isError"] != false || payload["containers"] == nil {
 		t.Fatal(env, payload)
 	}
-	env, _ = mcpInvoke(t, h, "wsl_write", "wslc/containers/start", map[string]any{"id": "abc"})
+	env, _ = mcpInvoke(t, h, "wsl_manage", "wslc/containers/start", map[string]any{"id": "abc"})
 	if env["isError"] != false || !strings.Contains(strings.Join(calls[len(calls)-1].Args, " "), "start") {
 		t.Fatal(env, calls)
 	}
@@ -256,5 +256,87 @@ func TestMCPConfigurationWriteIsolated(t *testing.T) {
 	env, payload = mcpInvoke(t, h, "wsl_write", "system/wsl/idle/write", map[string]any{"mode": "default", "expectedRevision": policy["revision"]})
 	if env["isError"] != true || payload["error"].(map[string]any)["code"] != "CONFLICT" {
 		t.Fatal(payload)
+	}
+}
+
+// The manifest is the host's authoritative ceiling; keep it in sync with discovery.
+func TestMCPManifestAndAuthorizationBoundaries(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "manifest.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var manifest struct {
+		Contributions []struct {
+			Type     string `json:"type"`
+			External bool   `json:"external_tools"`
+			Tools    map[string]struct {
+				Access string `json:"access"`
+			} `json:"tools"`
+		} `json:"contributions"`
+	}
+	if err := json.Unmarshal(raw, &manifest); err != nil {
+		t.Fatal(err)
+	}
+	expected := map[string]string{"wsl_connections": "read", "wsl_describe": "read", "wsl_read": "read", "wsl_manage": "write", "wsl_write": "full"}
+	var declarations map[string]struct {
+		Access string `json:"access"`
+	}
+	for _, c := range manifest.Contributions {
+		if c.Type == "mcp" {
+			if !c.External {
+				t.Fatal("external tools disabled")
+			}
+			declarations = c.Tools
+		}
+	}
+	discovered := mcpTools().(map[string]any)["tools"].([]any)
+	if len(declarations) != len(expected) || len(discovered) != len(expected) {
+		t.Fatal("declarations and discovered tools must match")
+	}
+	for _, entry := range discovered {
+		name := entry.(map[string]any)["name"].(string)
+		if expected[name] == "" || declarations[name].Access != expected[name] {
+			t.Fatalf("incorrect declaration for %s", name)
+		}
+	}
+	h := New(&fakeExecutor{run: func(context.Context, execx.Request) (execx.Result, error) {
+		t.Fatal("forbidden method reached execution")
+		return execx.Result{}, nil
+	}})
+	for _, m := range mcpMethods {
+		if m.ReadOnly && mcpOrdinaryWrite(m.Method) {
+			t.Fatalf("read-only method in write allowlist: %s", m.Method)
+		}
+		if !mcpOrdinaryWrite(m.Method) {
+			env, _ := mcpInvoke(t, h, "wsl_manage", m.Method, map[string]any{})
+			if env["isError"] != true {
+				t.Fatalf("write ceiling allowed %s", m.Method)
+			}
+		}
+		if !m.ReadOnly {
+			env, _ := mcpInvoke(t, h, "wsl_read", m.Method, map[string]any{})
+			if env["isError"] != true {
+				t.Fatalf("read ceiling allowed %s", m.Method)
+			}
+		}
+	}
+	for _, tc := range []struct {
+		method string
+		params map[string]any
+	}{
+		{"wslc/containers/stop", map[string]any{"id": "--all"}},
+		{"wslc/containers/start", map[string]any{"id": " --help"}},
+		{"wsl/distros/info", map[string]any{"name": "--help"}},
+	} {
+		env, _ := mcpInvoke(t, h, "wsl_manage", tc.method, tc.params)
+		if env["isError"] != true {
+			t.Fatalf("option-like target accepted for %s", tc.method)
+		}
+	}
+	for _, method := range []string{"wsl/distros/info", "wsl/distros/wslconf"} {
+		env, _ := mcpInvoke(t, h, "wsl_read", method, map[string]any{"name": "example"})
+		if env["isError"] != true {
+			t.Fatalf("read could start distro: %s", method)
+		}
 	}
 }

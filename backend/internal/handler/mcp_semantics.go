@@ -19,6 +19,15 @@ func describeMethod(m mcpMethod) map[string]any {
 	}
 	required := func(keys ...string) { schema["required"] = keys }
 	d := map[string]any{"method": m.Method, "readOnly": m.ReadOnly, "inputSchema": schema, "description": "当前 Windows 用户的 " + m.Method + " 操作；字段类型来自服务参数。", "preconditions": []string{"使用当前用户可见的资源名称或 ID；服务仍会验证参数及运行时状态"}, "sideEffects": []string{}, "retrySafety": "read-only", "completion": "返回值代表本次调用结果；若包含 jobId，必须继续查询 jobs/get，completed 才表示任务成功。"}
+	access, tool := "read", "wsl_read"
+	if !m.ReadOnly {
+		access, tool = "full", "wsl_write"
+		if mcpOrdinaryWrite(m.Method) {
+			access, tool = "write", "wsl_manage"
+		}
+	}
+	d["access"] = access
+	d["tool"] = tool
 	if !m.ReadOnly {
 		d["retrySafety"] = "inspect-before-retry"
 		d["sideEffects"] = []string{"可能修改本机资源或创建后台任务；超时或断线后先检查实际状态"}
@@ -89,14 +98,18 @@ func describeMethod(m mcpMethod) map[string]any {
 	case "diagnostics/run":
 		field("ports", map[string]any{"maxItems": 16, "items": map[string]any{"type": "integer", "minimum": 1, "maximum": 65535}})
 		field("registry", map[string]any{"description": "可选主机名或主机:端口，不含协议、路径或凭据；GET HTTPS /v2/ 不跟随重定向"})
-		d["description"] = "脱敏诊断 WSL/WSLC、用户盘空间、回环端口和可选注册表；通过 MCP 必须使用 wsl_write，只代表检查时刻。"
+		d["description"] = "脱敏诊断 WSL/WSLC、用户盘空间、回环端口和可选注册表；通过 MCP 使用 wsl_manage 或 wsl_write，只代表检查时刻。"
 		d["preconditions"] = []string{"先取得用户对具体诊断目标和端口的授权；MCP 只读工具不可调用，包括未指定 registry 或 ports 时"}
 		d["sideEffects"] = []string{"临时绑定后释放指定回环端口；可选匿名 HTTPS 请求；不自动修复"}
+	case "wsl/distros/info", "wsl/distros/wslconf":
+		d["sideEffects"] = []string{"可能启动已停止的发行版，执行其启动流程"}
 	case "jobs/get", "jobs/cancel", "wslc/events/stop":
 		required("jobId")
 		d["preconditions"] = []string{"jobId 必须来自当前 sidecar；结束任务最多保留 32 个且最长 24 小时，重启会清空"}
 	case "wslc/containers/logs":
 		d["retrySafety"] = "read-only-if-follow-false"
+		d["accessWhenFollowTrue"] = "full"
+		d["toolWhenFollowTrue"] = "wsl_write"
 		d["completion"] = "follow=false 同步返回；follow=true 必须用 wsl_write 并返回 jobId，结束后 jobs/cancel。"
 	}
 	return d
