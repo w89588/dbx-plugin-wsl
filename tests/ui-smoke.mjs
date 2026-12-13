@@ -28,6 +28,7 @@ window.dbxPlugin = {
   capabilities:{storage:true,events:true}, storage:{get:async()=>({settings:{interval:0}}),set:async()=>{}}, onEvent:fn=>{window.__hostEvent=fn;return ()=>{};},
   invoke:async(method,params={})=>{
     window.__calls.push({method,params});
+    if (window.__extra?.[method]) return window.__extra[method](params);
     if(method==='resources/subscribe') { if(window.__rejectSubscription){window.__rejectSubscription=false;throw new Error('disconnected');} window.__subscription=params; return {subscriptionId:params.subscriptionId}; }
     if(method==='resources/unsubscribe') return {stopped:true};
     if(method==='system/info') return {platform:{os:'windows'},wsl:{available:true,version:{wsl:'3.0.4'},status:{}},wslc:{available:false},warnings:[]};
@@ -87,10 +88,21 @@ const child = spawn(chrome, ['--headless=new','--disable-gpu','--no-first-run','
 let ws;
 try {
   const portFile = join(profile,'DevToolsActivePort');
-  for(let i=0;i<100 && !existsSync(portFile);i++) await delay(100);
-  assert(existsSync(portFile),'Chrome did not start');
-  const port = readFileSync(portFile,'utf8').split('\n')[0];
-  const tabs = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
+  // Chromium creates the file before the initial write and tab are complete.
+  let tabs;
+  for (let i=0;i<150;i++) {
+    try {
+      const port=readFileSync(portFile,'utf8').split('\n')[0].trim();
+      if (/^\d+$/.test(port)) {
+        const list=await (await fetch('http://127.0.0.1:'+port+'/json/list')).json();
+        if (list.some(t=>t.type==='page' && t.webSocketDebuggerUrl)) { tabs=list; break; }
+      }
+    } catch(e) {
+      if (!['ENOENT','EBUSY','EACCES'].includes(e.code) && !(e instanceof TypeError)) throw e;
+    }
+    await delay(100);
+  }
+  assert(tabs,'Chromium debugger did not start');
   ws = new WebSocket(tabs.find(t=>t.type==='page').webSocketDebuggerUrl);
   await new Promise((r,j)=>{ws.addEventListener('open',r,{once:true});ws.addEventListener('error',j,{once:true});});
   let seq=0; const pending=new Map(), errors=[];
@@ -244,6 +256,167 @@ try {
   assert(await evaluate(`!document.querySelector('#nav [data-route="templates"]')`),'template navigation was not removed');
   assert(!source.includes('PAGE.templates')&&!source.includes('openTemplateConfirm'),'template page or creation dialog retained');
   console.log('PASS: application template page, navigation and creation dialogs removed.');
+  // Exercise async edge cases with the same simulated host used above.
+  const act = name => click('[data-act="'+name+'"]');
+  const fill = (selector,value) => evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});e.value=${JSON.stringify(value)};e.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+  const form = (name,value) => fill('#dialog-root [name="'+name+'"]',value);
+  const rpcCalls = method => evaluate(`__calls.filter(c=>c.method===${JSON.stringify(method)}).map(c=>c.params)`);
+  const shot = async name => {
+    await delay(230);
+    writeFileSync(join(shots,name+'.png'),Buffer.from((await call('Page.captureScreenshot',{format:'png'})).data,'base64'));
+  };
+  await evaluate(`window.__extra={
+    'system/wsl/online':async()=>{await new Promise(r=>setTimeout(r,180));return {distros:[{name:'Ubuntu-24.04',friendlyName:'Ubuntu'}]}},
+    'system/file/select':p=>({path:p.mode==='save'?'D:/out.tar':'D:/source.tar'}),
+    'system/folder/select':()=>({path:'D:/WSL'}),
+    'system/resources/preview':p=>new Promise(resolve=>{window.__releasePreview=()=>resolve({before:'4GB',after:'memory='+p.memoryMB+'MB',changed:true,revision:p.expectedRevision})}),
+    'wsl/distros/movePlan':p=>({...p,source:'C:/old',guid:'fixed-id',freeBytes:12345678900}),
+    'wslc/sessions/list':()=>({sessions:[{id:5,displayName:'Dev'}]}),
+    'wslc/containers/list':p=>({containers:[{id:'demo',name:'db-'+(p.sessionId||0),image:'postgres:17',state:'running'}]}),
+    'wslc/containers/inspect':()=>({raw:{Config:{Env:['POSTGRES_USER=app','POSTGRES_PASSWORD=test-value']}}}),
+    'wslc/containers/connections':()=>({running:true,health:'healthy',connections:[{kind:'postgres',host:'127.0.0.1',port:15432,containerPort:5432,username:'app'}]}),
+    'backups/verify':()=>({jobId:'backup-job'}),
+    'system/config/history':()=>({files:[{filename:'settings.yaml.bak-20261010-110010',modified:1000,bytes:5}]}),
+    'system/config/compare':()=>({revision:'reviewed',before:'before',after:'after'})
+  }; S.settings.advanced=true; S.filters.distros=''; navigate('distros')`);
+  await wait(`document.querySelector('[data-act="distros.manage"]')`);
+  await act('distros.install');
+  await form('name','my-draft');
+  await wait(`document.querySelector('#online-distros-wrap button') && document.querySelector('#online-distros option')`);
+  assert.equal(await evaluate(`document.querySelector('#dialog-root [name="name"]').value`),'my-draft');
+  await act('dialog.cancel');
+  await act('distros.import');
+  await form('name','Dev2');
+  await click('[data-act="path.pick"][data-field="path"]');
+  await wait(`document.querySelector('#dialog-root [name="path"]').value==='D:/source.tar'`);
+  await act('dialog.submit');
+  await wait(`!document.querySelector('#dialog-error').hidden`);
+  assert.equal((await rpcCalls('wsl/distros/import')).length,0);
+  await act('dialog.cancel');
+  await act('distros.detail');
+  await wait(`document.querySelector('[data-act="distros.readLive"]')`);
+  assert.equal((await rpcCalls('wsl/distros/info')).length,0);
+  await act('ui.closeDrawer');
+  for (const value of ['true','false']) {
+    await act('distros.manage'); await act('distros.manage.sparse');
+    await wait(`document.querySelector('#dialog-root [name="sparse"]')`);
+    await select('#dialog-root [name="sparse"]',value);
+    await act('dialog.submit');await wait('!S.ui.dialog');
+    await delay(180);
+  }
+  assert.deepEqual((await rpcCalls('wsl/distros/sparse')).map(p=>p.sparse),[true,false]);
+  await act('distros.manage');await act('distros.manage.move');
+  await click('[data-act="path.pick"][data-field="location"]');
+  await wait(`document.querySelector('#dialog-root [name="location"]').value.endsWith('Debian')`);
+  await act('dialog.submit');await wait(`document.querySelector('#dialog-root').innerText.includes('C:/old')`);
+  assert.equal((await rpcCalls('wsl/distros/move')).length,0);
+  await shot('move-review');await act('dialog.cancel');
+  await evaluate(`navigate('resources')`);
+  await wait(`document.querySelector('[data-act="resources.preview"]:not(:disabled)')`);
+  const memory='[data-view="resources"][data-key="memoryMB"]';
+  await fill(memory,'8192');await act('resources.preview');
+  await wait("typeof window.__releasePreview==='function'");
+  await fill(memory,'12288');
+  await evaluate('window.__releasePreview()');await delay(200);
+  assert(await evaluate(`document.querySelector('[data-act="resources.apply"]').disabled`),'late preview unlocked a different draft');
+  assert.equal((await rpcCalls('system/resources/apply')).length,0);
+  // The earlier settings editor scenario intentionally left an unsaved draft.
+  await evaluate("S.ui.dirty.wslconfig=false;delete window.__releasePreview");
+  await act('resources.preview');
+  await wait("typeof window.__releasePreview==='function'");
+  await evaluate("window.__releasePreview()");
+  await wait(`document.querySelector('[data-act="resources.apply"]:not(:disabled)')`);
+  const reviewed=(await rpcCalls('system/resources/preview')).at(-1);
+  assert.equal(reviewed.memoryMB,12288);
+  await act('resources.apply');
+  await wait("S.ui.dialog?.onSubmit!==undefined");
+  await act('dialog.submit');
+  await wait("__calls.some(c=>c.method==='system/resources/apply')");
+  assert.deepEqual(await rpcCalls('system/resources/apply'),[reviewed]);
+  await wait("!S.ui.dialog");
+  console.log('PASS: async catalog and draft, mandatory import location, native file selection, stopped details, sparse on/off, move preview and stale resource preview.');
+  await evaluate(`window.__jobSnapshot={jobId:'backup-job',method:'backups/verify',status:'running',sequence:0,lines:[]};navigate('backups')`);
+  await wait(`document.querySelector('[data-act="backups.verify"]')`);
+  await act('backups.verify');
+  await wait("S.jobs.get('backup-job')?.hasSnapshot");
+  const previousLists = (await rpcCalls('backups/list')).length;
+  await evaluate(`Object.assign(window.__jobSnapshot,{status:'completed',sequence:1,result:{verified:true}});document.dispatchEvent(new Event('visibilitychange'))`);
+  await wait("S.jobs.get('backup-job').status==='completed'");
+  assert.equal((await rpcCalls('backups/list')).length,previousLists+1);
+  await evaluate(`__hostEvent({method:'job/end',params:window.__jobSnapshot})`);
+  assert.equal((await rpcCalls('backups/list')).length,previousLists+1,'duplicate terminal effects');
+  await evaluate(`navigate('settings')`);
+  await click('[data-act="settings.history"][data-target="wslcSettings"]');
+  await wait(`document.querySelector('[data-act="settings.compare"]')`);await act('settings.compare');
+  await wait(`document.querySelector('.preview-grid')`);await act('dialog.submit');
+  await wait(`__calls.some(c=>c.method==='system/config/write')`);
+  assert.deepEqual((await rpcCalls('system/config/write')).at(-1),{target:'wslc',expectedRevision:'reviewed',content:'after'});
+  await delay(600);
+  await evaluate(`S.system.info.wslc.available=true; S.settings.interval=5; navigate('containers')`);
+  await wait(`document.querySelector('[data-act="containers.connections"]')`);
+  await act('sessions.refresh'); await wait(`document.querySelector('#session-id option[value="5"]')`);
+  await select('#session-id','5');await wait(`document.querySelector('#page').innerText.includes('db-5')`);
+  assert.equal((await rpcCalls('resources/subscribe')).at(-1).sessionId,5);
+  await act('containers.inspect');
+  await wait("document.querySelector('#inspect-show-env')");
+  assert(!(await evaluate("document.querySelector('#drawer').textContent.includes('test-value')")));
+  await click('#inspect-show-env');
+  assert(await evaluate("document.querySelector('#inspect-json').textContent.includes('test-value')"));
+  await click('#inspect-show-env');
+  assert(!(await evaluate("document.querySelector('#inspect-json').textContent.includes('test-value')")));
+  await click('#drawer [data-act="containers.connections"]');
+  await wait(`document.querySelector('#drawer-body').innerText.includes('15432')`);
+  assert(!(await evaluate("document.querySelector('#drawer').innerHTML.includes('test-value')")));
+  assert.equal((await rpcCalls('wslc/containers/connections')).at(-1).sessionId,5);
+  assert.equal(JSON.parse(await evaluate(`document.querySelector('#drawer [data-copy]').dataset.copy`)).port,15432);
+  await delay(320);
+  assert(await evaluate("Array.from(document.querySelectorAll('#toasts .toast')).every(n=>n.getBoundingClientRect().right<=document.querySelector('#drawer').getBoundingClientRect().left)"),'toasts cover the connection panel');
+  await shot('connection-info');await act('ui.closeDrawer');
+  await act('containers.manage');await click('[data-act="containers.copy"][data-direction="download"]');
+  await click('[data-act="path.pick"][data-field="localPath"]');
+  await wait(`document.querySelector('#dialog-root [name="localPath"]').value==='D:/out.tar'`);
+  await act('dialog.cancel');
+  console.log('PASS: dropped/duplicate job final events, settings recovery with revision, session-specific list/lease, connection summary and download picker.');
+  await evaluate(`Object.assign(window.__extra, {
+    'wslc/containers/run':()=>({id:'new-container'}),
+    'wslc/images/list':()=>({images:[{id:'sample',repository:'example.com/team/demo',tag:'v1'}]}),
+    'wslc/images/push':()=>({jobId:'push-test'}),
+    'jobs/get':p=>({jobId:p.jobId,status:'completed',lines:[],sequence:1,method:'wslc/images/push',sessionId:5}),
+  })`);
+  await act('containers.run');
+  await form('image','postgres:17');
+  await form('network','testnet');
+  await form('healthCmd','pg_isready -q');
+  await form('healthInterval','30s');
+  await form('healthTimeout','2s');
+  await form('healthRetries','3');
+  await select('#dialog-root [name="restart"]','on-failure');
+  await click('#dialog-root [name="gpus"]');
+  await act('dialog.submit');
+  await wait('!S.ui.dialog');
+  assert.deepEqual((await rpcCalls('wslc/containers/run')).at(-1),{
+    image:'postgres:17',detach:true,network:'testnet',restart:'on-failure',healthCmd:'pg_isready -q',
+    healthInterval:'30s',healthTimeout:'2s',healthRetries:3,gpus:'all',sessionId:5,
+  });
+  await evaluate("navigate('images')");
+  await wait(`document.querySelector('[data-act="images.push"]')`);
+  await act('images.push');
+  assert(await evaluate(`document.querySelector('#dialog-root').innerText.includes('example.com/team/demo:v1')`));
+  await act('dialog.cancel');
+  assert.equal((await rpcCalls('wslc/images/push')).length,0);
+  await act('images.push');await act('dialog.submit');
+  await wait("S.jobs.get('push-test')?.status==='completed'");
+  assert.deepEqual(await rpcCalls('wslc/images/push'),[{ref:'example.com/team/demo:v1',sessionId:5}]);
+  await evaluate(`window.__extra['jobs/list']=()=>({jobs:[{method:'wslc/events/start',sessionId:3,jobId:'old-stream'},{method:'wslc/events/start',sessionId:5,jobId:'current-stream'}]});navigate('events')`);
+  await wait("S.events.jobId==='current-stream'");
+  await evaluate(`for(const [sessionId,jobId] of [[3,'old-stream'],[5,'late-stream'],[5,'current-stream']])__hostEvent({method:'wslc/event',params:{sessionId,jobId,event:{Type:'container',Action:'start'}}})`);
+  assert.equal(await evaluate('S.events.list.length'),1);
+  await select('#session-id','0');
+  assert.equal(await evaluate('S.sessionId'),5);
+  await act('events.toggle');await wait('!S.events.changing && !S.events.active');
+  await select('#session-id','0');
+  await wait("S.sessionId===0 && S.events.list.length===0 && !S.events.active");
+  console.log('PASS: advanced run fields, push cancellation and exact tag, event history and session isolation.');
   assert.equal(errors.length,0,JSON.stringify(errors));
   console.log('PASS: keep-alive save, restart disclosure, cancel shutdown, input validation, draft protection, source/Issue link dispatch, navigation, Chinese/English, light/dark/narrow layout.');
   await call('Browser.close').catch(()=>{});

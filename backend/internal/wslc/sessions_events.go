@@ -65,8 +65,9 @@ func (s *Service) EventsStart(ctx context.Context, emitter *dbxpluginsdk.Emitter
 				return
 			}
 			job.Event("wslc/event", map[string]any{
-				"jobId": job.ID(),
-				"event": json.RawMessage(line),
+				"jobId":     job.ID(),
+				"sessionId": s.SessionID,
+				"event":     json.RawMessage(line),
 			})
 		})
 		if appErr != nil {

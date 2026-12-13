@@ -18,8 +18,9 @@ import (
 
 // Service implements the wslc side of the contract.
 type Service struct {
-	Ex   execx.Executor
-	Jobs *jobs.Manager
+	Ex        execx.Executor
+	Jobs      *jobs.Manager
+	SessionID int
 }
 
 // New returns a wslc service.
@@ -41,7 +42,7 @@ func (s *Service) run(ctx context.Context, timeout time.Duration, args ...string
 
 // startJob registers a long running task and returns {jobId}.
 func (s *Service) startJob(method string, emitter *dbxpluginsdk.Emitter, task jobs.Task) (any, *apperr.Error) {
-	job := s.Jobs.Start(method, emitter, task)
+	job := s.Jobs.StartInSession(s.SessionID, method, emitter, task)
 	return map[string]any{"jobId": job.ID()}, nil
 }
 

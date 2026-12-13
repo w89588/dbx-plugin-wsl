@@ -17,5 +17,5 @@
   "source": "https://github.com/w89588/dbx-plugin-wsl",
   "homepage": "https://github.com/w89588/dbx-plugin-wsl",
   "license": "Apache-2.0",
-  "releaseNotes": "v0.1.4：按 DBX 规范声明 MCP 工具的只读、读写和完全权限；新增受限的常规写入工具，防止通过低权限入口执行高风险操作。发行版详情可能启动 WSL，改为读写权限。需要 DBX 0.6.59 或更新版本。"
+  "releaseNotes": "v0.1.5 新增发行版迁移预检、磁盘统计、配置历史、备份校验与重新关联、容器会话选择、数据库连接参数、文件复制和镜像推送。修复配置预览、任务状态和安装导入问题。需要 DBX 0.6.59 或更新版本。"
 }

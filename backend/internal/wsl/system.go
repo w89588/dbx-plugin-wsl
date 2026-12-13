@@ -202,12 +202,12 @@ func (s *Service) WslcSettingsPath(ctx context.Context) string {
 	return filepath.Join(winenv.LocalAppData(), "wslc", "settings.yaml")
 }
 
-// ConfigWriteParams is the request of system/config/write.
 func configRevision(exists bool, raw []byte) string {
 	hash := sha256.Sum256(append([]byte(strconv.FormatBool(exists)+":"), raw...))
 	return hex.EncodeToString(hash[:])
 }
 
+// ConfigWriteParams is the request of system/config/write.
 type ConfigWriteParams struct {
 	ExpectedRevision string `json:"expectedRevision"`
 	Target           string `json:"target"`
@@ -218,15 +218,9 @@ type ConfigWriteParams struct {
 func (s *Service) ConfigWrite(ctx context.Context, params ConfigWriteParams) (any, *apperr.Error) {
 	configMu.Lock()
 	defer configMu.Unlock()
-	target := strings.ToLower(strings.TrimSpace(params.Target))
-	var path string
-	switch target {
-	case "wslconfig":
-		path = filepath.Join(winenv.HomeDir(), ".wslconfig")
-	case "wslc", "wslcsettings":
-		path = s.WslcSettingsPath(ctx)
-	default:
-		return nil, apperr.InvalidParams("target 必须是 wslconfig 或 wslc", "请检查请求参数", params.Target)
+	path, e := s.configPath(ctx, params.Target)
+	if e != nil {
+		return nil, e
 	}
 	if path == "" {
 		return nil, apperr.InvalidParams("无法解析配置文件路径", "请检查用户目录环境变量", "")
@@ -234,17 +228,53 @@ func (s *Service) ConfigWrite(ctx context.Context, params ConfigWriteParams) (an
 	if params.ExpectedRevision == "" {
 		return nil, apperr.InvalidParams("缺少配置版本", "请先读取配置，再携带 expectedRevision 保存", "")
 	}
-	current, err := readConfigFile(path)
-	if err != nil {
-		return nil, err
-	}
-	if current["revision"] != params.ExpectedRevision {
-		return nil, apperr.Conflict("配置已被其他操作修改", "请保留草稿，重新读取并合并后保存", "")
-	}
-	return writeConfigFile(path, params.Content)
+	return writeConfigFile(path, params.Content, params.ExpectedRevision)
 }
 
-func writeConfigFile(path, text string) (map[string]any, *apperr.Error) {
+func configAtRevision(path, expected string) ([]byte, bool, *apperr.Error) {
+	raw, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, false, apperr.Internal("读取配置文件失败", err.Error())
+	}
+	exists := err == nil
+	if configRevision(exists, raw) != expected {
+		return nil, false, apperr.Conflict("配置已被其他操作修改", "请保留草稿，重新读取并合并后保存", "")
+	}
+	return raw, exists, nil
+}
+
+// Exclusive creation prevents two sidecar instances from replacing a backup
+// saved during the same second. Only a name collision warrants another attempt.
+func saveConfigBackup(prefix string, original []byte) (string, error) {
+	for suffix := 0; ; suffix++ {
+		name := prefix
+		if suffix > 0 {
+			name += "-" + strconv.Itoa(suffix)
+		}
+		file, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+		if errors.Is(err, os.ErrExist) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		_, err = file.Write(original)
+		if closeErr := file.Close(); err == nil {
+			err = closeErr
+		}
+		if err != nil {
+			_ = os.Remove(name)
+			return "", err
+		}
+		return name, nil
+	}
+}
+
+func writeConfigFile(path, text, expected string) (map[string]any, *apperr.Error) {
+	original, exists, e := configAtRevision(path, expected)
+	if e != nil {
+		return nil, e
+	}
 	content := []byte(text)
 	if len(content) > maxConfigBytes {
 		return nil, apperr.InvalidParams("配置内容超过 256 KiB 上限", "请精简配置后重试", "")
@@ -255,20 +285,10 @@ func writeConfigFile(path, text string) (map[string]any, *apperr.Error) {
 	}
 
 	var backupPath any
-	if info, err := os.Stat(path); err == nil && !info.IsDir() {
-		name := path + ".bak-" + time.Now().Format("20060102-150405")
-		for suffix := 1; ; suffix++ {
-			if _, statErr := os.Stat(name); errors.Is(statErr, os.ErrNotExist) {
-				break
-			}
-			name = path + ".bak-" + time.Now().Format("20060102-150405") + "-" + strconv.Itoa(suffix)
-		}
-		original, readErr := os.ReadFile(path)
-		if readErr != nil {
-			return nil, apperr.Internal("备份配置文件失败", readErr.Error())
-		}
-		if writeErr := os.WriteFile(name, original, 0o644); writeErr != nil {
-			return nil, apperr.Internal("写入备份文件失败", writeErr.Error())
+	if exists {
+		name, err := saveConfigBackup(path+".bak-"+time.Now().Format("20060102-150405"), original)
+		if err != nil {
+			return nil, apperr.Internal("写入备份文件失败", err.Error())
 		}
 		backupPath = name
 	}
@@ -287,6 +307,10 @@ func writeConfigFile(path, text string) (map[string]any, *apperr.Error) {
 	if err := temporary.Close(); err != nil {
 		cleanup()
 		return nil, apperr.Internal("关闭临时文件失败", err.Error())
+	}
+	if _, _, e := configAtRevision(path, expected); e != nil {
+		cleanup()
+		return nil, e
 	}
 	if err := os.Rename(temporaryName, path); err != nil {
 		cleanup()

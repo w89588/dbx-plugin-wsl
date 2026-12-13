@@ -44,7 +44,21 @@ current user's privileges and invokes local WSL tools and Windows helpers as dis
 
 ## AI and MCP
 
-Five tools (`wsl_connections`, `wsl_describe`, `wsl_read`, `wsl_manage`, `wsl_write`) expose all 85 management methods through the external DBX MCP service, including local distributions, containers, command/file access, images, volumes, networks, configuration, registries and jobs. DBX 0.6.59 or newer is required for tool access declarations; see [compatibility evidence and limits](docs/compatibility.md). Tools declare read, ordinary write or full access; grant only the needed ceiling in DBX. Individual operations still require user authorization. The current built-in DBX agent discovers open connection-provider plugins only; this workbench plugin uses the external MCP surface. See the [MCP guide](docs/mcp.md).
+Five tools (`wsl_connections`, `wsl_describe`, `wsl_read`, `wsl_manage`, `wsl_write`) expose 96 management methods through the external DBX MCP service, including local distributions, containers, command/file access, images, volumes, networks, configuration, registries and jobs. DBX 0.6.59 or newer is required for tool access declarations; see [compatibility evidence and limits](docs/compatibility.md). Tools declare read, ordinary write or full access; grant only the needed ceiling in DBX. Individual operations still require user authorization. The current built-in DBX agent discovers open connection-provider plugins only; this workbench plugin uses the external MCP surface. See the [MCP guide](docs/mcp.md).
+
+## Disk management and recovery
+
+Enable advanced operations in Settings and open the distribution manager. File length, allocated bytes and available host space are shown separately. Stopped distributions display offline details until you request a live inspection.
+
+Verify a backup before moving or compacting a stopped WSL 2 distribution. For a move, pick an existing local parent and a new destination folder. Review both paths and free space. Keep DBX open and the distribution stopped during the move. The task checks the distribution GUID, registered location and disk file afterward. Check the location before retrying an interrupted move.
+
+Backup estimates use the last successful archive or VHD length. Relinking a moved archive checks its size and SHA-256. Forgetting a record leaves the archive on disk. In Settings, compare and restore automatic backups of .wslconfig and settings.yaml. A restore checks the current revision and backs up the existing file.
+
+## Container development
+
+- Copy password-free connection fields for published postgres 5432/tcp and redis 6379/tcp endpoints. Health comes from container inspection. Database sign-in and DBX connection creation remain manual. Container inspection hides environment values by default. Revealing them also includes them in copied details.
+- Download to a new local path or upload a file. Uploads can overwrite container files. Run options include network, restart policy, health checks and GPU access.
+- Confirm the repository and tag before pushing a single image. Stop event streaming before switching WSLC sessions. Existing jobs keep their original session.
 
 ## Screenshots
 
@@ -182,7 +196,7 @@ to open fixed project or Microsoft documentation HTTPS URLs in the default brows
 - Windows only (`windows-x64`).
 - WSL 1 requires the optional Windows component; version switching otherwise offers WSL 2 only.
 - `wslc` features depend on the installed WSL version.
-- Export/import/build path fields accept Windows paths; the backup workflow includes a native folder picker.
+- Native file and folder pickers require Windows PowerShell and Windows Forms. You can also type an absolute Windows path.
 - `wslc` 3.0.3/3.0.4 cannot list signed-in registries, so registry state is confirmed by pull results.
 
 ## Contributing

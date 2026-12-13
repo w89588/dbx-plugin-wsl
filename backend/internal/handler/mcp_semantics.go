@@ -40,7 +40,110 @@ func describeMethod(m mcpMethod) map[string]any {
 		d["sideEffects"] = []string{"删除资源，可能永久删除数据；先确认具体目标和备份"}
 		d["retrySafety"] = "never-automatic"
 	}
+	// Include the constraints that cannot be inferred from Go field types.
 	switch m.Method {
+	case "system/project/open":
+		required("target")
+	case "wsl/distros/start", "wsl/distros/terminate", "wsl/distros/setDefault", "wsl/distros/info", "wsl/distros/wslconf", "wsl/distros/unregister", "wsl/distros/compact", "wsl/distros/compactJob", "wsl/distros/openTerminal", "wsl/distros/openExplorer", "wsl/distros/install", "backups/plan", "wslc/networks/create", "wslc/networks/inspect", "wslc/volumes/inspect":
+		required("name")
+	case "wsl/distros/exec":
+		required("name", "command")
+		d["description"] = "在指定发行版中用 sh -lc 执行命令，command 为字符串。"
+		field("timeoutMs", map[string]any{"description": "毫秒，默认 60000，最大 300000"})
+	case "wsl/distros/import":
+		required("name", "location", "path")
+	case "wsl/distros/export":
+		required("name", "path")
+		field("format", map[string]any{"enum": []string{"tar", "tar.gz", "tar.xz", "vhd"}})
+	case "wsl/distros/setVersion":
+		required("name", "version")
+	case "wsl/distros/sparse":
+		required("name", "sparse")
+	case "wsl/distros/defaultUser":
+		required("name", "user")
+	case "wsl/distros/resize":
+		required("name", "size")
+	case "wsl/distros/manage":
+		required("name", "operation")
+	case "wslc/containers/start", "wslc/containers/stop", "wslc/containers/restart", "wslc/containers/kill", "wslc/containers/inspect", "wslc/containers/logs", "wslc/containers/remove":
+		required("id")
+	case "wslc/containers/exec":
+		required("id", "command")
+		field("command", map[string]any{"minItems": 1, "description": "容器内可执行文件和参数组成的数组"})
+	case "wslc/containers/run":
+		required("image")
+		field("restart", map[string]any{"enum": []string{"no", "always", "unless-stopped", "on-failure"}})
+		field("gpus", map[string]any{"enum": []string{"all"}})
+		field("healthRetries", map[string]any{"minimum": 0, "maximum": 1000})
+		field("healthInterval", map[string]any{"description": "正时长，如 30s，需提供 healthCmd"})
+		field("healthTimeout", map[string]any{"description": "正时长，如 5s，需提供 healthCmd"})
+	case "wslc/images/inspect", "wslc/images/pull":
+		required("ref")
+	case "wslc/images/load":
+		required("path")
+	case "wslc/images/save":
+		required("path", "refs")
+	case "wslc/images/remove":
+		required("refs")
+	case "wslc/images/tag":
+		required("source", "target")
+	case "wslc/images/build":
+		required("path", "tag")
+	case "wslc/volumes/remove", "wslc/networks/remove":
+		required("names")
+	case "wslc/networks/connect", "wslc/networks/disconnect":
+		required("network", "container")
+	case "wslc/registry/login":
+		required("username", "password")
+		field("password", map[string]any{"writeOnly": true})
+	case "console/run":
+		required("tool")
+		field("tool", map[string]any{"enum": []string{"wsl", "wslc"}})
+	}
+	switch m.Method {
+	case "wsl/distros/movePlan":
+		required("name", "location")
+		d["description"] = "预检已停止的 WSL 2 发行版与本机新目录，返回迁移所需 guid、source、location。"
+		d["sideEffects"] = []string{"访问指定路径，不迁移文件"}
+	case "wsl/distros/move":
+		required("name", "location", "guid", "source")
+		d["description"] = "按 movePlan 结果迁移已停止的发行版，完成后复核路径和 GUID。"
+		d["sideEffects"] = []string{"移动发行版磁盘，请先确认备份、源位置及目标。中断后检查实际位置。"}
+		d["retrySafety"] = "never-automatic"
+	case "wsl/distros/compactJob":
+		d["description"] = "异步压缩已停止的 WSL 2 发行版，返回前后磁盘信息。"
+	case "backups/plan":
+		d["description"] = "检查指定目录剩余空间，按最近归档或磁盘文件长度估算，不保证足够。"
+		d["sideEffects"] = []string{"访问指定目录，不创建备份"}
+	case "backups/relink":
+		required("id", "path")
+		d["description"] = "异步核对文件大小、SHA-256，匹配后修改记录中的归档路径。"
+	case "backups/forget":
+		required("id")
+		d["description"] = "移除备份记录，保留文件。"
+		d["retrySafety"] = "never-automatic"
+	case "system/config/history", "system/config/compare":
+		required("target")
+		field("target", map[string]any{"enum": []string{"wslconfig", "wslc"}})
+		d["description"] = "列出自动保存的配置备份。"
+		if m.Method == "system/config/compare" {
+			required("target", "filename")
+			d["description"] = "比较当前文件和所选备份，返回 before、after 和当前 revision。"
+		}
+	case "wslc/containers/connections":
+		required("id")
+		d["description"] = "只读获取 PostgreSQL 与 Redis 映射地址和健康状态，不返回密码。"
+	case "wslc/containers/copy":
+		required("id", "direction", "localPath", "containerPath")
+		field("direction", map[string]any{"enum": []string{"upload", "download"}})
+		d["description"] = "使用 Windows 与容器的绝对路径复制文件。"
+		d["sideEffects"] = []string{"上传可能覆盖容器目标；下载要求新路径。"}
+		d["retrySafety"] = "never-automatic"
+	case "wslc/images/push":
+		required("ref")
+		d["description"] = "推送显式指定的单个带标签镜像，例如 registry.example.com/team/app:v1。"
+		d["sideEffects"] = []string{"向远端仓库上传镜像，可能更新已有标签。需明确授权仓库和标签。"}
+		d["retrySafety"] = "never-automatic"
 	case "templates/catalog":
 		d["description"] = "列出 PostgreSQL/Redis 模板及本机创建记录。记录不代表运行或就绪，使用 templates/status 检查。"
 	case "templates/plan", "templates/create":

@@ -33,10 +33,10 @@ Tag 注释、Release 标题与说明、PR 标题与正文默认使用中文；�
 4. 生成商店与 Release 元数据：
 
    ```powershell
-   node tools/release-meta.mjs --package dist/<plugin-id>-<version>-windows-x64.dbxp --repo w89588/dbx-plugin-wsl --tag v<version> --publisher w89588
+   node tools/release-meta.mjs --package dist/<plugin-id>-<version>-windows-x64.dbxp --repo w89588/dbx-plugin-wsl --tag v<version> --publisher w89588 --update
    ```
 
-   生成 `dist/release-candidates.json`、`dist/store/candidates/<id>.json`、`dist/store/publishers/<publisher>.json`。
+   已上架版本使用 `--update`，生成 `dist/release-candidates.json` 和 `dist/store/candidates/<id>.json`。只更新版本、源码链接、发布说明和目标包，沿用商店的多语言资料。首次上架才省略 `--update` 并生成发布者文件。
 
 ## 2. 发布源码 Tag 与未签名候选 Release
 
@@ -64,9 +64,9 @@ git clone https://github.com/w89588/dbx-store.git
 cd dbx-store
 git checkout -b add-<plugin-id>-<version>
 mkdir -p publishers candidates
-# 把 dist/store 下生成的两个文件复制到对应目录
+# 版本更新只复制 dist/store/candidates 下对应插件的候选文件
 node scripts/validate.mjs   # 预期仅有 open candidate(s) awaiting DBX Store signing（等待维护者签名）
-git add publishers/<publisher-id>.json candidates/<plugin-id>.json
+git add candidates/<plugin-id>.json
 git commit -m "提交 <name> <version> 候选包"
 git push origin add-<plugin-id>-<version>
 gh pr create --repo t8y2/dbx-store --base main --head w89588:add-<plugin-id>-<version> --title "更新 WSL 管理器至 <version>" --body-file <中文说明文件>

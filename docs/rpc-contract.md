@@ -3,9 +3,9 @@
 本文件是 **前端 UI** 与 **Go Sidecar** 之间唯一的接口约定。任何一方改动接口，必须先改本文件并在 PR 描述中说明。
 
 - 插件 ID：`com.dbx.wsl`
-- 版本：`0.1.4`
+- 版本：`0.1.5`
 - 传输：Sidecar Protocol v1 / `stdio-jsonl`（每行一个 JSON-RPC 2.0 消息）
-- Sidecar 元数据必须与 `manifest.json` 完全一致：`ID = "com.dbx.wsl"`，`Version = "0.1.4"`
+- Sidecar 元数据必须与 `manifest.json` 完全一致：`ID = "com.dbx.wsl"`，`Version = "0.1.5"`
 - 日志只能写 stderr；stdout 只能输出协议消息
 
 ---
@@ -240,6 +240,8 @@ Windows 后端通过 `ShellExecuteW(open, 固定 HTTPS URL)` 调用系统默认�
       "basePath": "C:\\Users\\iaz00\\AppData\\Local\\Packages\\...\\LocalState",
       "vhdPath": "C:\\Users\\iaz00\\...\\ext4.vhdx",
       "vhdBytes": 123456789,
+      "allocatedBytes": 103456768,
+      "freeBytes": 42949672960,
       "sparse": null,
       "defaultUid": 1000
     }
@@ -253,7 +255,7 @@ Windows 后端通过 `ShellExecuteW(open, 固定 HTTPS URL)` 调用系统默认�
 - 名称/状态以 `wsl --list --verbose` 为准，路径/版本/默认用户从注册表 `HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\Lxss` 合并。
 - `state` 取值：`Running` / `Stopped` / `Installing` / `Uninstalling` / `Unknown`。
 - `vhdBytes` 通过 `os.Stat` 读取 `ext4.vhdx`；读不到置 0。
-- `sparse` 读取注册表 `Flags` 无法可靠判断，保留 `null`（后续版本再实现）。
+- `sparse` 来自 VHD 文件稀疏属性，无法读取时为 `null`。新增 allocatedBytes（占用）、freeBytes（宿主盘剩余），不可用时为 null。
 - **不得为了列表而启动发行版。**
 
 #### `wsl/distros/start` / `wsl/distros/terminate`
@@ -670,8 +672,8 @@ Windows 后端通过 `ShellExecuteW(open, 固定 HTTPS URL)` 调用系统默认�
 | method | params |
 | --- | --- |
 | `job/output` | `{ jobId, stream: "stdout"\|"stderr", text, ts }` |
-| `job/end` | `{ jobId, ok, exitCode, error, result, durationMs }` |
-| `wslc/event` | `{ jobId, event }` |
+| `job/end` | `{ jobId, method, sessionId, sequence, status, ok, exitCode, error, result, durationMs }` |
+| `wslc/event` | `{ jobId, sessionId, event }` |
 
 `error` 结构：`{ "code": "PROCESS_FAILED", "hint": "...", "detail": "..." }` 或 `null`。
 
@@ -744,13 +746,13 @@ Windows 后端通过 `ShellExecuteW(open, 固定 HTTPS URL)` 调用系统默认�
 若插件源码位于带 Low mandatory integrity label 的目录（部分受限/沙箱工作区），从该目录**直接启动**的 Sidecar 会以 Low 完整性运行，`wsl.exe` / `wslc.exe` 返回 `Wsl/E_ACCESSDENIED`。这是运行目录的完整性标签问题，不是插件缺陷。验证/开发时请把 dev host 的 `--data-dir` 放到常规用户目录（如 `%LOCALAPPDATA%`），使后端可执行文件在 Medium 完整性下运行；DBX 正常安装路径（插件商店）不受影响。
 
 
-## 10. MCP bridge（0.1.3）
+## 10. MCP bridge
 
-- `mcp/tools`：返回四个 MCP 工具定义，纯静态发现，不执行 WSL 命令。
+- `mcp/tools`：返回五个 MCP 工具定义，纯静态发现，不执行 WSL 命令。
 - `mcp/call`：参数 `{tool, arguments, lifecycle?}`，兼容 DBX 插件桥。工作台仅操作当前 Windows 用户的本机资源，忽略连接 lifecycle，不接受远程目标。
 - `wsl_connections`：无参数，复用 `wsl/distros/list`；不会把 WSLC 容器误认为 WSL 发行版。
 - `wsl_describe`：可选 `method`，列举或获取方法类型 Schema；语义必填与取值范围由原有服务校验。
-- `wsl_read` / `wsl_manage` / `wsl_write`：`{method, paramsJson?}`，`paramsJson` 为 JSON 对象字符串，默认 `{}`。白名单与现有 85 个接口对应，禁止桥递归、未知方法和未知参数。字符串承载参数以保留跨模型 Schema 兼容性，避免宿主每插件 64 个工具上限截断能力。
+- `wsl_read` / `wsl_manage` / `wsl_write`：`{method, paramsJson?}`，`paramsJson` 为 JSON 对象字符串，默认 `{}`。白名单与现有 96 个接口对应，禁止桥递归、未知方法和未知参数。字符串承载参数以保留跨模型 Schema 兼容性，避免宿主每插件 64 个工具上限截断能力。
 - 查询工具只允许明确声明的查询方法；exec、配置、删除、后台事件、取消均需写工具。日志 `follow:true` 也需写工具。
 - 返回标准 `{content:[{type:"text",text:"JSON"}],isError,resultType:"complete"}`，业务失败保留 code/message/hint/detail；非零命令退出码标记 `isError:true`。
 - 长任务返回 jobId 后，通过同一 sidecar 的 `jobs/get` 查询最终状态和输出；返回 jobId 不代表执行成功。Sidecar 重启后原任务不可查询。
@@ -810,3 +812,26 @@ Windows 后端通过 `ShellExecuteW(open, 固定 HTTPS URL)` 调用系统默认�
 手动真实验收：构建 `tests/tmp/workflow.exe` 后，显式设置 `WSL_TEMPLATE_LIVE=1` 执行 `node tests/live-templates.mjs`。脚本只清理自己创建且归属标签匹配的临时容器和卷，不卸载用户发行版。
 
 本节模板仅提供后台 RPC/MCP，不提供模板页面或创建弹窗，不自动删除已有资源。
+
+## 15. 0.1.5 新增接口
+
+沿用 5 个 MCP 工具。交互式选择器、页面订阅仅供工作台使用。新增写操作与涉及用户提供的本机路径探测使用完全权限，默认不停止任何发行版。任务标识为不透明字符串，含本次 Sidecar 的随机前缀。掉线恢复后用 jobs/get 确认终态。
+
+同一 Sidecar 内按发行版名称互斥处理迁移、压缩、扩容、导入导出、格式转换及备份等操作，冲突时返回 CONFLICT。恢复期间禁止并发移除同一条备份记录或重新关联归档。磁盘操作期间，读取实时详情、执行发行版命令、打开终端或资源管理器等可能启动该发行版的请求也会返回 CONFLICT。显式指定的同一迁移、安装、导入或恢复目标目录不能被两个任务同时占用。该保护只覆盖当前 Sidecar 的专用接口，不覆盖控制台命令或外部程序。
+
+| 方法 | 参数和行为 |
+| --- | --- |
+| system/file/select | {mode: open 或 save}，仅 UI。返回 path，取消时为空。已有 system/folder/select 继续可用。 |
+| wsl/distros/movePlan | {name, location}，检查已停止的 WSL 2 发行版、本机新目录及容量，返回 guid、source、location、freeBytes、大小与最近备份信息。无写入。 |
+| wsl/distros/move | {name, location, guid, source}，确认预览结果，后台重新检查，执行 --manage --move 并复核 GUID 与路径。 |
+| wsl/distros/compactJob | {name}，后台压缩，返回前后磁盘数据。保留原同步 compact 接口兼容现有客户端。 |
+| backups/plan | {name,directory?}，估算备份空间，返回可用字节、估算依据和最近一次备份。 |
+| backups/relink | {id,path}，后台校验已有归档，大小和摘要匹配才更新记录。 |
+| backups/forget | {id}，只移除非运行中的记录，保留归档。verify 及 relink 成功记录 verifiedAt。 |
+| system/config/history | {target}，列出该配置的自动备份，包含文件名、大小、时间。 |
+| system/config/compare | {target,filename}，仅允许同目录的自动备份文件名，返回当前内容、revision、备份内容。回退沿用 system/config/write 的修订校验和自动备份。 |
+| wslc/containers/connections | {id}，从 inspect 提取 PostgreSQL / Redis 映射地址和运行、健康信息，不返回密码或原始环境变量。 |
+| wslc/containers/copy | {id,direction: upload 或 download,localPath,containerPath}，Windows 绝对路径与容器绝对路径，后台复制。 |
+| wslc/images/push | {ref}，显式标签，后台推送单个镜像。 |
+
+wslc/containers/run 可选 network、restart、healthCmd、healthInterval、healthTimeout、healthRetries、gpus。选择 WSLC 会话后，工作台 wslc 请求和 resources/subscribe 可传正整数 sessionId，仅对本次命令及对应订阅生效。省略时使用默认会话。跨会话不复用资源快照。jobs/list、jobs/get、job/end 以及 wslc/event 均附带 sessionId，默认会话和非容器任务为 0。恢复事件订阅时按 sessionId 和 jobId 匹配。

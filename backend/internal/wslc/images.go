@@ -274,6 +274,9 @@ func outputPath(value string) (string, *apperr.Error) {
 		return "", apperr.InvalidParams("path 不合法", "请提供绝对路径", err.Error())
 	}
 	absolute = filepath.Clean(absolute)
+	if _, err := os.Lstat(absolute); !os.IsNotExist(err) {
+		return "", apperr.Conflict("目标文件已存在或不可访问", "更换保存路径", "")
+	}
 	if err := os.MkdirAll(filepath.Dir(absolute), 0o755); err != nil {
 		return "", apperr.Internal("创建目标目录失败", err.Error())
 	}

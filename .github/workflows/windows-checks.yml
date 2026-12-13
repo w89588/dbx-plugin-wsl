@@ -1,0 +1,65 @@
+name: Windows plugin checks
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24.13'
+          cache: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Vet and test sidecar
+        working-directory: backend
+        run: |
+          go vet ./...
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          go test -count=1 ./...
+      - name: Vet and test embedded SDK
+        working-directory: backend/sdk/dbx-plugin-sdk
+        run: |
+          go vet ./...
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          go test -count=1 ./...
+      - name: Check manifest
+        run: node tools/manifest-check.mjs
+      - name: Browser regression with simulated host
+        run: node tests/ui-smoke.mjs
+      - name: Test workflows in an isolated profile
+        run: |
+          New-Item -ItemType Directory -Path tests/tmp -Force | Out-Null
+          go build -C backend -o ../tests/tmp/workflow.exe .
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node tests/sidecar-workflows.mjs
+      - name: Build unsigned test package
+        run: npx --yes @dbx-app/plugin-cli@0.1.9 package .
+      - name: Validate the packaged manifest
+        run: |
+          $version = (Get-Content -Raw manifest.json | ConvertFrom-Json).version
+          node tools/manifest-check.mjs --package "dist/com.dbx.wsl-$version-windows-x64.dbxp"
+      - name: Verify packaged sidecar and config history
+        run: node tests/sidecar-idle.mjs
+      - name: Verify packaged MCP methods and permissions
+        run: node tests/sidecar-mcp.mjs
+      - name: Validate release metadata against packaged bytes
+        run: node tools/release-meta.mjs --update --out tests/tmp/release-meta
+      - name: Check pinned DBX manifest parsers
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node tests/host-compatibility.mjs
+      - name: Exercise the historical DBX SDK with the simulated host
+        env:
+          DBX_HOST_BRIDGE_SOURCE: tests/tmp/host-compatibility/bridge-0.6.27.ts
+        run: node tests/ui-smoke.mjs

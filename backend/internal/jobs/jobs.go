@@ -4,6 +4,7 @@ package jobs
 
 import (
 	"context"
+	"crypto/rand"
 	"fmt"
 	"sort"
 	"sync"
@@ -47,15 +48,20 @@ type Task func(ctx context.Context, job *Job) (any, *apperr.Error)
 
 // Manager owns all jobs of the sidecar process.
 type Manager struct {
-	mutex sync.Mutex
-	seq   int
-	jobs  map[string]*Job
-	now   func() time.Time
+	mutex  sync.Mutex
+	prefix string
+	seq    int
+	jobs   map[string]*Job
+	now    func() time.Time
 }
 
 // NewManager returns an empty job manager.
 func NewManager() *Manager {
-	return &Manager{jobs: map[string]*Job{}, now: time.Now}
+	var instance [12]byte
+	if _, err := rand.Read(instance[:]); err != nil {
+		panic(err)
+	}
+	return &Manager{prefix: fmt.Sprintf("job-%x-", instance), jobs: map[string]*Job{}, now: time.Now}
 }
 
 // Job is a long running task. Its public surface is safe for concurrent use.
@@ -63,6 +69,7 @@ type Job struct {
 	manager   *Manager
 	id        string
 	ordinal   int
+	sessionID int
 	method    string
 	emitter   *dbxpluginsdk.Emitter
 	startedAt time.Time
@@ -82,13 +89,20 @@ type Job struct {
 
 // Start registers and launches a job, returning immediately.
 func (m *Manager) Start(method string, emitter *dbxpluginsdk.Emitter, task Task) *Job {
+	return m.StartInSession(0, method, emitter, task)
+}
+
+// StartInSession captures the selected WSLC session before the first event.
+// A zero ID means the default session or a job unrelated to containers.
+func (m *Manager) StartInSession(sessionID int, method string, emitter *dbxpluginsdk.Emitter, task Task) *Job {
 	m.mutex.Lock()
 	m.pruneLocked()
 	m.seq++
 	job := &Job{
 		manager:   m,
-		id:        fmt.Sprintf("job-%d", m.seq),
+		id:        fmt.Sprintf("%s%d", m.prefix, m.seq),
 		ordinal:   m.seq,
+		sessionID: sessionID,
 		method:    method,
 		emitter:   emitter,
 		startedAt: m.now(),
@@ -146,12 +160,15 @@ func (j *Job) finish(ctx context.Context, result any, failure *apperr.Error) {
 	errorPayload := any(nil)
 	if failure != nil {
 		errorPayload = map[string]any{
-			"code":   failure.Code,
-			"hint":   failure.Hint,
-			"detail": failure.Detail,
+			"code":    failure.Code,
+			"message": failure.Message,
+			"hint":    failure.Hint,
+			"detail":  failure.Detail,
 		}
 	}
 	j.emit("job/end", map[string]any{
+		"sessionId":  j.sessionID,
+		"method":     j.method,
 		"jobId":      j.id,
 		"ok":         status == StatusCompleted,
 		"status":     string(status),
@@ -167,7 +184,7 @@ func (j *Job) finish(ctx context.Context, result any, failure *apperr.Error) {
 	j.manager.mutex.Unlock()
 }
 
-// ID returns the job identifier (job-N).
+// ID returns the job opaque identifier.
 func (j *Job) ID() string { return j.id }
 
 // Method returns the RPC method that started the job.
@@ -255,14 +272,16 @@ func (j *Job) Snapshot() map[string]any {
 	errorPayload := any(nil)
 	if failure != nil {
 		errorPayload = map[string]any{
-			"code":   failure.Code,
-			"hint":   failure.Hint,
-			"detail": failure.Detail,
+			"code":    failure.Code,
+			"message": failure.Message,
+			"hint":    failure.Hint,
+			"detail":  failure.Detail,
 		}
 	}
 	return map[string]any{
 		"jobId":      j.id,
 		"method":     j.method,
+		"sessionId":  j.sessionID,
 		"status":     string(status),
 		"startedAt":  j.startedAt.UnixMilli(),
 		"durationMs": j.durationMs(),
@@ -307,6 +326,7 @@ func (m *Manager) List(includeCompleted ...bool) []map[string]any {
 		rows = append(rows, map[string]any{
 			"jobId":     job.id,
 			"method":    job.method,
+			"sessionId": job.sessionID,
 			"startedAt": startedAt.UnixMilli(),
 		})
 	}

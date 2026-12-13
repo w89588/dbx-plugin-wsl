@@ -38,6 +38,25 @@ try {
  const described=await invoke('wsl_describe');assert.equal(described.payload.methods.length,(readFileSync(join(root,'backend/internal/handler/mcp_catalog.go'),'utf8').match(/\{"[^"]+", (?:true|false),/g)||[]).length);
  const names=new Set(described.payload.methods.map(m=>m.method));
  for(const method of ['wsl/distros/exec','wslc/containers/exec','wslc/registry/login','jobs/get'])assert(names.has(method));
+ assert.equal(names.size,96);
+ for (const method of described.payload.methods) {
+   for (const field of method.inputSchema.required || []) {
+     assert(Object.hasOwn(method.inputSchema.properties, field), method.method+' required field missing from schema: '+field);
+   }
+ }
+ for (const method of ['wslc/containers/connections','system/config/compare','system/config/history']) {
+   assert.equal(described.payload.methods.find(m=>m.method===method).access,'read');
+ }
+ const wrongSession=await invoke('wsl_read',{method:'wslc/images/list',paramsJson:'{"sessionId":5}'});
+ assert.equal(wrongSession.envelope.isError,true);
+ assert.equal(wrongSession.payload.error.code,'INVALID_PARAMS');
+ for (const method of ['system/file/select','system/folder/select','resources/subscribe','resources/unsubscribe']) assert(!names.has(method));
+ for (const method of ['wsl/distros/move','wslc/containers/copy','wslc/images/push','backups/forget']) {
+   const item=described.payload.methods.find(m=>m.method===method);
+   assert.equal(item.access,'full');
+   assert.equal(item.retrySafety,'never-automatic');
+   for (const tool of ['wsl_read','wsl_manage']) assert.equal((await invoke(tool,{method})).envelope.isError,true);
+ }
  const diagnosticDescriptor=described.payload.methods.find(m=>m.method==='diagnostics/run');
  assert.equal(diagnosticDescriptor.readOnly,false);
  for(const params of [{},{registry:'127.0.0.1:8443'},{registry:'[::1]:8443'},{ports:[5432]},{registry:'registry.example:8443',ports:[5432]}]) {

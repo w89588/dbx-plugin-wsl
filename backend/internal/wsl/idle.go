@@ -222,7 +222,7 @@ func (s *Service) IdleWrite(params IdleWriteParams) (any, *apperr.Error) {
 	}
 	result := map[string]any{"path": doc.path, "backupPath": nil, "changed": updated != doc.content, "restartRequired": updated != doc.content}
 	if updated != doc.content {
-		result, appErr = writeConfigFile(doc.path, updated)
+		result, appErr = writeConfigFile(doc.path, updated, doc.revision)
 		if appErr != nil {
 			return nil, appErr
 		}

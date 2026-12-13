@@ -57,6 +57,17 @@ func (h *Handler) Handle(
 		return h.mcpCall(params, emitter)
 	}
 	ctx := context.Background()
+	if strings.HasPrefix(method, "wslc/") && method != "wslc/sessions/list" && len(params) > 0 {
+		var scope struct {
+			SessionID *int `json:"sessionId"`
+		}
+		if json.Unmarshal(params, &scope) != nil || scope.SessionID != nil && *scope.SessionID <= 0 {
+			return nil, toPluginError(apperr.InvalidParams("会话参数无效", "请使用正整数会话 ID", ""))
+		}
+		if scope.SessionID != nil {
+			h = h.inSession(*scope.SessionID)
+		}
+	}
 	result, appErr := h.dispatch(ctx, method, params, emitter)
 	if appErr == nil {
 		return result, nil
@@ -115,6 +126,90 @@ func (h *Handler) dispatch(
 		}
 		return h.WSL.ResourceConfigApply(ctx, p)
 
+	case "wsl/distros/movePlan":
+		var p wsl.MoveParams
+		if e := decodeParams(params, &p); e != nil {
+			return nil, e
+		}
+		return h.WSL.MovePlan(ctx, p)
+	case "wsl/distros/move":
+		var p wsl.MoveParams
+		if e := decodeParams(params, &p); e != nil {
+			return nil, e
+		}
+		return h.WSL.DiskJob(emitter, p, true)
+	case "wsl/distros/compactJob":
+		var p nameParams
+		if e := decodeParams(params, &p); e != nil {
+			return nil, e
+		}
+		return h.WSL.DiskJob(emitter, wsl.MoveParams{Name: p.Name}, false)
+	case "backups/plan":
+		var p wsl.BackupPlanParams
+		if e := decodeParams(params, &p); e != nil {
+			return nil, e
+		}
+		return h.WSL.BackupPlan(ctx, p)
+	case "backups/relink":
+		var p wsl.RelinkParams
+		if e := decodeParams(params, &p); e != nil {
+			return nil, e
+		}
+		if strings.TrimSpace(p.Path) == "" {
+			return nil, apperr.InvalidParams("请选择归档文件", "", "")
+		}
+		return h.WSL.BackupVerify(emitter, p.ID, p.Path)
+	case "backups/forget":
+		var p wsl.BackupIDParams
+		if e := decodeParams(params, &p); e != nil {
+			return nil, e
+		}
+		return h.WSL.BackupForget(p.ID)
+	case "system/config/history":
+		var p wsl.HistoryParams
+		if e := decodeParams(params, &p); e != nil {
+			return nil, e
+		}
+		return h.WSL.ConfigHistory(ctx, p.Target)
+	case "system/config/compare":
+		var p wsl.CompareParams
+		if e := decodeParams(params, &p); e != nil {
+			return nil, e
+		}
+		return h.WSL.ConfigCompare(ctx, p)
+	case "wslc/containers/connections":
+		var p wslc.InspectParams
+		if e := decodeParams(params, &p); e != nil {
+			return nil, e
+		}
+		return h.WSLC.Connections(ctx, p.ID)
+	case "wslc/containers/copy":
+		var p wslc.CopyParams
+		if e := decodeParams(params, &p); e != nil {
+			return nil, e
+		}
+		return h.WSLC.ContainersCopy(emitter, p)
+	case "wslc/images/push":
+		var p wslc.ImageInspectParams
+		if e := decodeParams(params, &p); e != nil {
+			return nil, e
+		}
+		return h.WSLC.ImagesPush(emitter, p)
+	case "system/file/select":
+		var p struct {
+			Mode string `json:"mode"`
+		}
+		if e := decodeParams(params, &p); e != nil {
+			return nil, e
+		}
+		if p.Mode != "open" && p.Mode != "save" {
+			return nil, apperr.InvalidParams("mode 必须为 open 或 save", "", "")
+		}
+		path, err := winenv.SelectFile(p.Mode == "save")
+		if err != nil {
+			return nil, apperr.Internal("文件选择失败", err.Error())
+		}
+		return map[string]any{"path": path}, nil
 	case "system/folder/select":
 		path, err := winenv.SelectFolder()
 		if err != nil {
@@ -134,7 +229,7 @@ func (h *Handler) dispatch(
 		if e := decodeParams(params, &p); e != nil {
 			return nil, e
 		}
-		return h.WSL.BackupVerify(emitter, p.ID)
+		return h.WSL.BackupVerify(emitter, p.ID, "")
 	case "backups/restore":
 		var p wsl.BackupRestoreParams
 		if e := decodeParams(params, &p); e != nil {

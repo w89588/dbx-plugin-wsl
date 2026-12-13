@@ -31,6 +31,7 @@ type resourceStream struct {
 }
 
 type resourceRequest struct {
+	SessionID int      `json:"sessionId"`
 	ID        string   `json:"subscriptionId"`
 	Resources []string `json:"resources"`
 	Interval  int      `json:"intervalSeconds"`
@@ -41,7 +42,7 @@ func (h *Handler) subscribeResources(raw json.RawMessage, emitter *sdk.Emitter) 
 	if err := decodeParams(raw, &request); err != nil {
 		return nil, err
 	}
-	if len(request.ID) < 8 || len(request.ID) > 100 || strings.ContainsAny(request.ID, "\r\n\x00") || len(request.Resources) == 0 || len(request.Resources) > len(resourceMethods) {
+	if request.SessionID < 0 || len(request.ID) < 8 || len(request.ID) > 100 || strings.ContainsAny(request.ID, "\r\n\x00") || len(request.Resources) == 0 || len(request.Resources) > len(resourceMethods) {
 		return nil, apperr.InvalidParams("订阅参数不合法", "请重新打开资源页面", "")
 	}
 	seen := map[string]bool{}
@@ -57,7 +58,7 @@ func (h *Handler) subscribeResources(raw json.RawMessage, emitter *sdk.Emitter) 
 	if emitter == nil {
 		return nil, apperr.Unsupported("宿主事件通道不可用", "请手动刷新资源", "")
 	}
-	signature := strings.Join(request.Resources, ",") + ":" + strconv.Itoa(request.Interval)
+	signature := strconv.Itoa(request.SessionID) + ":" + strings.Join(request.Resources, ",") + ":" + strconv.Itoa(request.Interval)
 	h.streamsMu.Lock()
 	defer h.streamsMu.Unlock()
 	now := time.Now()
@@ -111,6 +112,7 @@ func (h *Handler) runResourceStream(ctx context.Context, request resourceRequest
 	lastSample := map[string]time.Time{}
 	last := map[string]string{}
 	var sequence uint64
+	scoped := h.inSession(request.SessionID)
 	collect := func() {
 		for _, name := range request.Resources {
 			if inFlight[name] {
@@ -128,7 +130,7 @@ func (h *Handler) runResourceStream(ctx context.Context, request resourceRequest
 				if name == "containers" {
 					params = json.RawMessage(`{"all":true}`)
 				}
-				value, err := h.dispatch(sampleCtx, resourceMethods[name], params, nil)
+				value, err := scoped.dispatch(sampleCtx, resourceMethods[name], params, nil)
 				payload := map[string]any{"data": value}
 				if err != nil {
 					payload = map[string]any{"error": map[string]any{"code": err.Code, "message": err.Message, "hint": err.Hint, "detail": err.Detail}}

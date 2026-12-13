@@ -191,18 +191,25 @@ func (s *Service) containerAction(
 
 // RunParams is the request of wslc/containers/run.
 type RunParams struct {
-	Image   string            `json:"image"`
-	Name    string            `json:"name"`
-	Detach  *bool             `json:"detach"`
-	Command []string          `json:"command"`
-	Env     map[string]string `json:"env"`
-	Ports   []string          `json:"ports"`
-	Volumes []string          `json:"volumes"`
-	Workdir string            `json:"workdir"`
-	User    string            `json:"user"`
-	CPUs    string            `json:"cpus"`
-	Memory  string            `json:"memory"`
-	Rm      bool              `json:"rm"`
+	Image          string            `json:"image"`
+	Name           string            `json:"name"`
+	Detach         *bool             `json:"detach"`
+	Command        []string          `json:"command"`
+	Env            map[string]string `json:"env"`
+	Ports          []string          `json:"ports"`
+	Volumes        []string          `json:"volumes"`
+	Workdir        string            `json:"workdir"`
+	User           string            `json:"user"`
+	CPUs           string            `json:"cpus"`
+	Memory         string            `json:"memory"`
+	Network        string            `json:"network"`
+	Restart        string            `json:"restart"`
+	HealthCmd      string            `json:"healthCmd"`
+	HealthInterval string            `json:"healthInterval"`
+	HealthTimeout  string            `json:"healthTimeout"`
+	HealthRetries  int               `json:"healthRetries"`
+	GPUs           string            `json:"gpus"`
+	Rm             bool              `json:"rm"`
 }
 
 // ContainersRun implements wslc/containers/run. Detached mode is always used
@@ -212,7 +219,11 @@ func (s *Service) ContainersRun(ctx context.Context, params RunParams) (any, *ap
 	if appErr != nil {
 		return nil, appErr
 	}
-	args := []string{"run", "--detach"}
+	extra, appErr := runOptions(params)
+	if appErr != nil {
+		return nil, appErr
+	}
+	args := append([]string{"run", "--detach"}, extra...)
 	name := strings.TrimSpace(params.Name)
 	if name != "" {
 		name, appErr = requireText("name", name)

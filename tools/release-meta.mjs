@@ -25,10 +25,13 @@
  *   - 不得包含 signature.json 或 signingKeyId。
  */
 import { createHash } from 'node:crypto';
-import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import assert from 'node:assert/strict';
 import { basename, dirname, join, resolve } from 'node:path';
 
-const root = resolve(dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), '..');
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
 function parseArgs(argv) {
   const out = {};
@@ -44,20 +47,18 @@ function parseArgs(argv) {
 
 const args = parseArgs(process.argv.slice(2));
 const manifest = JSON.parse(readFileSync(join(root, 'manifest.json'), 'utf8'));
-const pkgPath = resolve(args.package || findDefaultPackage());
-const repo = args.repo || `w89588/${manifest.id}`;
+const repo = args.repo || new URL(manifest.source).pathname.slice(1);
 const tag = args.tag || `v${manifest.version}`;
 const publisher = args.publisher || manifest.publisher;
 const license = args.license || 'Apache-2.0';
 const target = args.target || 'windows-x64';
 const outDir = resolve(args.out || join(root, 'dist'));
 
-function findDefaultPackage() {
-  const distDir = join(root, 'dist');
-  const match = readdirSync(distDir).find((name) => name.endsWith('.dbxp'));
-  if (!match) throw new Error('dist/ 下没有 .dbxp，请先运行 dbx-plugin package .');
-  return join(distDir, match);
-}
+const stem = `${manifest.id}-${manifest.version}-${target}`;
+const pkgPath = resolve(args.package || join(root, 'dist', stem + '.dbxp'));
+assert.equal(target, 'windows-x64', 'This plugin only ships windows-x64');
+assert.equal(tag, 'v' + manifest.version, 'Release tag does not match manifest version');
+assert.equal(basename(pkgPath), stem + '.dbxp', 'Package name does not match current plugin version and target');
 
 if (!/^[a-z0-9][a-z0-9._-]*$/.test(manifest.id)) throw new Error(`非法插件 id: ${manifest.id}`);
 if (!/^[a-z0-9][a-z0-9._-]*$/.test(publisher)) throw new Error(`非法 publisher: ${publisher}`);
@@ -65,7 +66,17 @@ if (manifest.publisher !== publisher) throw new Error(`manifest.publisher(${mani
 
 const bytes = readFileSync(pkgPath);
 const sha256 = createHash('sha256').update(bytes).digest('hex');
-const size = statSync(pkgPath).size;
+const size = bytes.length;
+const artifact = JSON.parse(readFileSync(join(dirname(pkgPath), stem + '.artifact.json'), 'utf8'));
+assert.equal(artifact.target, target);
+assert.equal(artifact.size, size, 'Artifact size mismatch');
+assert.equal(artifact.sha256, sha256, 'Artifact SHA-256 mismatch');
+const packaged = JSON.parse(execFileSync(process.env.PYTHON || 'python', ['-c',
+  'import json,sys,zipfile; z=zipfile.ZipFile(sys.argv[1]); assert z.testzip() is None and "signature.json" not in z.namelist(); print(json.dumps(json.loads(z.read("manifest.json"))))',
+  pkgPath], {encoding:'utf8',windowsHide:true}));
+for (const key of ['id', 'version', 'publisher', 'name', 'permissions']) {
+  assert.deepEqual(packaged[key], manifest[key], 'Package manifest mismatch: ' + key);
+}
 const pkgName = basename(pkgPath);
 const baseUrl = `https://github.com/${repo}/releases/download/${tag}`;
 const rawUrl = `https://raw.githubusercontent.com/${repo}/${tag}`;
@@ -116,7 +127,12 @@ function writeJson(path, value) {
 }
 
 writeJson(join(outDir, 'release-candidates.json'), releaseCandidates);
-writeJson(join(outDir, 'store', 'candidates', `${manifest.id}.json`), candidate);
-writeJson(join(outDir, 'store', 'publishers', `${publisher}.json`), publisherRecord);
+// Updates preserve the store's existing publisher and localized listing fields.
+const {schemaVersion, id, version, source, releaseNotes, targets} = candidate;
+const update = args.update === 'true';
+writeJson(join(outDir, 'store', 'candidates', id + '.json'), update
+  ? {schemaVersion, id, publisher, version, source, releaseNotes, targets}
+  : candidate);
+if (!update) writeJson(join(outDir, 'store', 'publishers', publisher + '.json'), publisherRecord);
 
 console.log(JSON.stringify({ package: pkgName, target, sha256, size, tag }, null, 2));

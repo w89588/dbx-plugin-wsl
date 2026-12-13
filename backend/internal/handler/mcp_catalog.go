@@ -22,6 +22,17 @@ type projectParams struct {
 // Explicit allowlist: MCP cannot invoke bridge methods or arbitrary host RPC.
 // Parameter schemas use the same Go types as dispatch.
 var mcpMethods = []mcpMethod{
+	{"wsl/distros/movePlan", false, wsl.MoveParams{}},
+	{"wsl/distros/move", false, wsl.MoveParams{}},
+	{"wsl/distros/compactJob", false, nameParams{}},
+	{"backups/plan", false, wsl.BackupPlanParams{}},
+	{"backups/relink", false, wsl.RelinkParams{}},
+	{"backups/forget", false, wsl.BackupIDParams{}},
+	{"system/config/history", true, wsl.HistoryParams{}},
+	{"system/config/compare", true, wsl.CompareParams{}},
+	{"wslc/containers/connections", true, wslc.InspectParams{}},
+	{"wslc/containers/copy", false, wslc.CopyParams{}},
+	{"wslc/images/push", false, wslc.ImageInspectParams{}},
 	{"templates/catalog", true, struct{}{}},
 	{"templates/plan", true, wslc.TemplatePlanParams{}},
 	{"templates/status", true, wslc.TemplateStatusParams{}},

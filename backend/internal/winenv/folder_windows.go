@@ -11,10 +11,23 @@ import (
 	"time"
 )
 
-func SelectFolder() (string, error) {
+func SelectFolder() (string, error) { return selectPath("FolderBrowserDialog") }
+func SelectFile(save bool) (string, error) {
+	if save {
+		return selectPath("SaveFileDialog")
+	}
+	return selectPath("OpenFileDialog")
+}
+
+// class is chosen by this package. Never interpolate a user path into PowerShell.
+func selectPath(class string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	script := `Add-Type -AssemblyName System.Windows.Forms; $dialog=New-Object System.Windows.Forms.FolderBrowserDialog; $dialog.Description='WSL Manager'; if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($dialog.SelectedPath)) }; $dialog.Dispose()`
+	property := "FileName"
+	if class == "FolderBrowserDialog" {
+		property = "SelectedPath"
+	}
+	script := "Add-Type -AssemblyName System.Windows.Forms; $dialog=New-Object System.Windows.Forms." + class + "; try { if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($dialog." + property + ")) } } finally { $dialog.Dispose() }"
 	cmd := exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-STA", "-WindowStyle", "Hidden", "-Command", script)
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	raw, err := cmd.Output()

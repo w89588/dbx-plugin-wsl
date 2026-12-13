@@ -13,12 +13,17 @@ import (
 	"github.com/w89588/dbx-plugin-wsl/internal/execx"
 	"github.com/w89588/dbx-plugin-wsl/internal/jobs"
 	"github.com/w89588/dbx-plugin-wsl/internal/targetname"
+	"github.com/w89588/dbx-plugin-wsl/internal/winenv"
 )
 
 // Service implements the distribution side of the contract.
 type Service struct {
-	Ex   execx.Executor
-	Jobs *jobs.Manager
+	Ex           execx.Executor
+	Jobs         *jobs.Manager
+	readRegistry func() (winenv.Lxss, error)
+	diskLocks    resourceLocks
+	backupLocks  resourceLocks
+	destinations resourceLocks
 }
 
 // New returns a wsl service.

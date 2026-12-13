@@ -13,8 +13,18 @@ const profile=mkdtempSync(join(tempRoot,'rpc-profile-'));
 const pkg=join(root,`dist/com.dbx.wsl-${manifest.version}-windows-x64.dbxp`);
 const binary='bin/windows-x64/dbx-plugin-wsl-manager.exe';
 const unpack=spawnSync(process.env.PYTHON || 'python',['-c',
-  'import zipfile,json,sys; z=zipfile.ZipFile(sys.argv[1]); m=json.loads(z.read("manifest.json")); assert m["version"]==sys.argv[3]; assert "signature.json" not in z.namelist(); assert z.testzip() is None; z.extract("bin/windows-x64/dbx-plugin-wsl-manager.exe",sys.argv[2])',
-  pkg,profile,manifest.version],{encoding:'utf8',windowsHide:true});
+  `import hashlib,json,pathlib,sys,zipfile
+pkg=pathlib.Path(sys.argv[1])
+meta=json.loads(pkg.with_suffix(".artifact.json").read_bytes())
+assert meta["size"]==pkg.stat().st_size and meta["sha256"]==hashlib.sha256(pkg.read_bytes()).hexdigest()
+with zipfile.ZipFile(pkg) as z:
+ assert json.loads(z.read("manifest.json"))["version"]==sys.argv[3]
+ assert "signature.json" not in z.namelist()
+ assert z.testzip() is None
+ for name in ["ui/index.html","LICENSE","NOTICES","third_party_licenses/go/LICENSE"]:
+  assert z.read(name)==(pathlib.Path(sys.argv[4])/name).read_bytes(),name
+ z.extract("bin/windows-x64/dbx-plugin-wsl-manager.exe",sys.argv[2])`,
+  pkg,profile,manifest.version,root],{encoding:'utf8',windowsHide:true});
 assert.equal(unpack.status,0,unpack.stderr);
 const child=spawn(join(profile,binary),[],{windowsHide:true,env:{...process.env,USERPROFILE:profile,LOCALAPPDATA:join(profile,'AppData/Local')},stdio:['pipe','pipe','pipe']});
 let seq=0; const pending=new Map(); let stderr='';
@@ -44,6 +54,18 @@ try {
   policy=await result('system/wsl/idle/read');
   const restored=await result('system/wsl/idle/write',{mode:'default',expectedRevision:policy.revision});
   assert.equal(restored.policy.mode,'default');assert.match(readFileSync(path,'utf8'),/# external edit/);
+  const history=await result('system/config/history',{target:'wslconfig'});
+  const item=history.files.find(f=>custom.backupPath.endsWith(f.filename));
+  assert(item);
+  const diff=await result('system/config/compare',{target:'wslconfig',filename:item.filename});
+  assert.equal(diff.after,readFileSync(custom.backupPath,'utf8'));
+  const revision=diff.revision;
+  const recovered=await result('system/config/write',{target:'wslconfig',expectedRevision:revision,content:diff.after});
+  assert.equal(readFileSync(recovered.backupPath,'utf8'),diff.before);
+  assert.equal(readFileSync(path,'utf8'),diff.after);
+  assert.equal((await rpc('system/config/write',{target:'wslconfig',expectedRevision:revision,content:'stale'})).error.data.code,'CONFLICT');
+  assert.equal((await rpc('system/config/compare',{target:'wslconfig',filename:'../'+item.filename})).error.data.code,'INVALID_PARAMS');
+  console.log('PASS: archived config compare, restore, backup, path and revision checks.');
   console.log(`PASS: package identity ${manifest.version}, ZIP integrity, stdio initialization, keep-alive/custom/default, backups, stale writes, validation and link allowlist (isolated profile).`);
 } finally {
   for(const p of pending.values())clearTimeout(p.timer);

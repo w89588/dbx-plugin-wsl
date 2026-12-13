@@ -28,17 +28,19 @@ type distroSnapshot struct {
 }
 
 type distroOut struct {
-	Name       string `json:"name"`
-	GUID       string `json:"guid"`
-	Version    int    `json:"version"`
-	State      string `json:"state"`
-	Running    bool   `json:"running"`
-	IsDefault  bool   `json:"isDefault"`
-	BasePath   string `json:"basePath"`
-	VhdPath    string `json:"vhdPath"`
-	VhdBytes   int64  `json:"vhdBytes"`
-	Sparse     any    `json:"sparse"`
-	DefaultUid int    `json:"defaultUid"`
+	Name           string  `json:"name"`
+	GUID           string  `json:"guid"`
+	Version        int     `json:"version"`
+	State          string  `json:"state"`
+	Running        bool    `json:"running"`
+	IsDefault      bool    `json:"isDefault"`
+	BasePath       string  `json:"basePath"`
+	VhdPath        string  `json:"vhdPath"`
+	VhdBytes       int64   `json:"vhdBytes"`
+	Sparse         *bool   `json:"sparse"`
+	AllocatedBytes *uint64 `json:"allocatedBytes"`
+	FreeBytes      *uint64 `json:"freeBytes"`
+	DefaultUid     int     `json:"defaultUid"`
 }
 
 // DistroList implements wsl/distros/list.
@@ -62,26 +64,21 @@ func (s *Service) DistroList(ctx context.Context) (any, *apperr.Error) {
 		if isDefault && version != 0 {
 			defaultVersion = version
 		}
-		vhdPath := ""
-		var vhdBytes int64
-		if registry.BasePath != "" {
-			vhdPath = filepath.Join(registry.BasePath, "ext4.vhdx")
-			if info, err := os.Stat(vhdPath); err == nil && !info.IsDir() {
-				vhdBytes = info.Size()
-			}
-		}
+		disk := diskUsage(registry.BasePath)
 		distros = append(distros, distroOut{
-			Name:       entry.Name,
-			GUID:       registry.GUID,
-			Version:    version,
-			State:      entry.State,
-			Running:    entry.State == "Running",
-			IsDefault:  isDefault,
-			BasePath:   registry.BasePath,
-			VhdPath:    vhdPath,
-			VhdBytes:   vhdBytes,
-			Sparse:     nil,
-			DefaultUid: registry.DefaultUid,
+			Name:           entry.Name,
+			GUID:           registry.GUID,
+			Version:        version,
+			State:          entry.State,
+			Running:        entry.State == "Running",
+			IsDefault:      isDefault,
+			BasePath:       registry.BasePath,
+			VhdPath:        disk.Path,
+			VhdBytes:       disk.Length,
+			Sparse:         disk.Sparse,
+			AllocatedBytes: disk.Allocated,
+			FreeBytes:      disk.Free,
+			DefaultUid:     registry.DefaultUid,
 		})
 	}
 	return map[string]any{
@@ -111,7 +108,11 @@ func (s *Service) snapshot(ctx context.Context) (distroSnapshot, *apperr.Error) 
 		}
 	}
 	snapshot.Entries = entries
-	registry, err := winenv.ReadLxss()
+	readRegistry := s.readRegistry
+	if readRegistry == nil {
+		readRegistry = winenv.ReadLxss
+	}
+	registry, err := readRegistry()
 	if err == nil {
 		snapshot.DefaultGUID = registry.DefaultDistributionGUID
 		for _, distro := range registry.Distros {
@@ -145,10 +146,11 @@ func (s *Service) lookup(ctx context.Context, name string) (parse.DistroEntry, d
 
 // DistroStart implements wsl/distros/start.
 func (s *Service) DistroStart(ctx context.Context, name string) (any, *apperr.Error) {
-	name, appErr := validateName(name)
+	name, release, appErr := s.useDistro(name)
 	if appErr != nil {
 		return nil, appErr
 	}
+	defer release()
 	entry, _, found, appErr := s.lookup(ctx, name)
 	if appErr != nil {
 		return nil, appErr
@@ -222,10 +224,11 @@ type ExecParams struct {
 
 // DistroExec implements wsl/distros/exec.
 func (s *Service) DistroExec(ctx context.Context, params ExecParams) (any, *apperr.Error) {
-	name, appErr := validateName(params.Name)
+	name, release, appErr := s.useDistro(params.Name)
 	if appErr != nil {
 		return nil, appErr
 	}
+	defer release()
 	command := strings.TrimSpace(params.Command)
 	if command == "" {
 		return nil, apperr.InvalidParams("command 不能为空", "请提供要执行的命令", "")
@@ -294,10 +297,11 @@ var distroInfoMarkers = []string{
 
 // DistroInfo implements wsl/distros/info. It starts the distribution on demand.
 func (s *Service) DistroInfo(ctx context.Context, name string) (any, *apperr.Error) {
-	name, appErr := validateName(name)
+	name, release, appErr := s.useDistro(name)
 	if appErr != nil {
 		return nil, appErr
 	}
+	defer release()
 	result, appErr := s.run(ctx, 120*time.Second, "--distribution", name, "--exec", "sh", "-lc", distroInfoScript)
 	if appErr != nil {
 		return nil, appErr
@@ -367,10 +371,11 @@ const wslConfScript = `if [ -f /etc/wsl.conf ]; then printf '@@EXISTS@@\n'; cat 
 
 // DistroWslConf implements wsl/distros/wslconf.
 func (s *Service) DistroWslConf(ctx context.Context, name string) (any, *apperr.Error) {
-	name, appErr := validateName(name)
+	name, release, appErr := s.useDistro(name)
 	if appErr != nil {
 		return nil, appErr
 	}
+	defer release()
 	result, appErr := s.run(ctx, 60*time.Second, "--distribution", name, "--exec", "sh", "-lc", wslConfScript)
 	if appErr != nil {
 		return nil, appErr
@@ -427,7 +432,7 @@ func (s *Service) DistroExport(ctx context.Context, emitter *dbxpluginsdk.Emitte
 		return nil, apperr.NotFound("发行版不存在: "+name, "请刷新发行版列表", "")
 	}
 	args := []string{"--export", name, target, "--format", format}
-	return s.startJob("wsl/distros/export", emitter, func(jobCtx context.Context, job *jobs.Job) (any, *apperr.Error) {
+	return s.startDiskJob(name, "wsl/distros/export", emitter, func(jobCtx context.Context, job *jobs.Job) (any, *apperr.Error) {
 		_, appErr := s.streamJob(jobCtx, job, execx.Request{Tool: execx.ToolWSL, Args: args}, func(stream, text string) {
 			job.Line(stream, text)
 		})
@@ -453,8 +458,8 @@ func exportTarget(value string) (string, *apperr.Error) {
 		return "", apperr.InvalidParams("path 不合法", "请提供绝对路径", err.Error())
 	}
 	absolute = filepath.Clean(absolute)
-	if _, err := os.Stat(absolute); err == nil {
-		return "", apperr.Conflict("目标文件已存在: "+absolute, "请更换导出路径或先删除已有文件", "")
+	if _, err := os.Lstat(absolute); !os.IsNotExist(err) {
+		return "", apperr.Conflict("目标文件已存在或不可访问: "+absolute, "请选择新的导出路径", "")
 	}
 	if err := os.MkdirAll(filepath.Dir(absolute), 0o755); err != nil {
 		return "", apperr.Internal("创建导出目录失败", err.Error())
@@ -514,7 +519,12 @@ func (s *Service) DistroImport(ctx context.Context, emitter *dbxpluginsdk.Emitte
 	if params.Vhd {
 		args = append(args, "--vhd")
 	}
-	return s.startJob("wsl/distros/import", emitter, func(jobCtx context.Context, job *jobs.Job) (any, *apperr.Error) {
+	return s.startDiskJob(name, "wsl/distros/import", emitter, func(jobCtx context.Context, job *jobs.Job) (any, *apperr.Error) {
+		release, e := s.destinations.exclusive(cleanBase(location))
+		if e != nil {
+			return nil, e
+		}
+		defer release()
 		_, appErr := s.streamJob(jobCtx, job, execx.Request{Tool: execx.ToolWSL, Args: args}, func(stream, text string) {
 			job.Line(stream, text)
 		})
@@ -531,6 +541,11 @@ func (s *Service) DistroUnregister(ctx context.Context, name string) (any, *appe
 	if appErr != nil {
 		return nil, appErr
 	}
+	release, appErr := s.diskLocks.exclusive(name)
+	if appErr != nil {
+		return nil, appErr
+	}
+	defer release()
 	if _, _, found, appErr := s.lookup(ctx, name); appErr != nil {
 		return nil, appErr
 	} else if !found {
@@ -567,7 +582,7 @@ func (s *Service) DistroSetVersion(ctx context.Context, emitter *dbxpluginsdk.Em
 		return nil, apperr.NotFound("发行版不存在: "+name, "请刷新发行版列表", "")
 	}
 	args := []string{"--set-version", name, strconv.Itoa(params.Version)}
-	return s.startJob("wsl/distros/setVersion", emitter, func(jobCtx context.Context, job *jobs.Job) (any, *apperr.Error) {
+	return s.startDiskJob(name, "wsl/distros/setVersion", emitter, func(jobCtx context.Context, job *jobs.Job) (any, *apperr.Error) {
 		_, appErr := s.streamJob(jobCtx, job, execx.Request{Tool: execx.ToolWSL, Args: args}, func(stream, text string) {
 			job.Line(stream, text)
 		})
@@ -590,6 +605,11 @@ func (s *Service) DistroSparse(ctx context.Context, params SparseParams) (any, *
 	if appErr != nil {
 		return nil, appErr
 	}
+	release, appErr := s.diskLocks.exclusive(name)
+	if appErr != nil {
+		return nil, appErr
+	}
+	defer release()
 	if params.Sparse == nil {
 		return nil, apperr.InvalidParams("sparse 不能为空", "请提供 true 或 false", "")
 	}
@@ -618,6 +638,11 @@ func (s *Service) DistroCompact(ctx context.Context, name string) (any, *apperr.
 	if appErr != nil {
 		return nil, appErr
 	}
+	release, appErr := s.diskLocks.exclusive(name)
+	if appErr != nil {
+		return nil, appErr
+	}
+	defer release()
 	entry, _, found, appErr := s.lookup(ctx, name)
 	if appErr != nil {
 		return nil, appErr
@@ -646,10 +671,11 @@ type DefaultUserParams struct {
 
 // DistroDefaultUser implements wsl/distros/defaultUser.
 func (s *Service) DistroDefaultUser(ctx context.Context, params DefaultUserParams) (any, *apperr.Error) {
-	name, appErr := validateName(params.Name)
+	name, release, appErr := s.useDistro(params.Name)
 	if appErr != nil {
 		return nil, appErr
 	}
+	defer release()
 	user := strings.TrimSpace(params.User)
 	if user == "" {
 		return nil, apperr.InvalidParams("user 不能为空", "请提供默认用户名", "")
@@ -691,7 +717,7 @@ func (s *Service) DistroResize(ctx context.Context, emitter *dbxpluginsdk.Emitte
 		return nil, apperr.NotFound("发行版不存在: "+name, "请刷新发行版列表", "")
 	}
 	args := []string{"--manage", name, "--resize", size}
-	return s.startJob("wsl/distros/resize", emitter, func(jobCtx context.Context, job *jobs.Job) (any, *apperr.Error) {
+	return s.startDiskJob(name, "wsl/distros/resize", emitter, func(jobCtx context.Context, job *jobs.Job) (any, *apperr.Error) {
 		_, appErr := s.streamJob(jobCtx, job, execx.Request{Tool: execx.ToolWSL, Args: args}, func(stream, text string) {
 			job.Line(stream, text)
 		})
@@ -732,10 +758,11 @@ func (s *Service) DistroManage(ctx context.Context, emitter *dbxpluginsdk.Emitte
 
 // DistroOpenTerminal implements wsl/distros/openTerminal.
 func (s *Service) DistroOpenTerminal(ctx context.Context, name string) (any, *apperr.Error) {
-	name, appErr := validateName(name)
+	name, release, appErr := s.useDistro(name)
 	if appErr != nil {
 		return nil, appErr
 	}
+	defer release()
 	if _, _, found, appErr := s.lookup(ctx, name); appErr != nil {
 		return nil, appErr
 	} else if !found {
@@ -758,10 +785,11 @@ func (s *Service) DistroOpenTerminal(ctx context.Context, name string) (any, *ap
 
 // DistroOpenExplorer implements wsl/distros/openExplorer.
 func (s *Service) DistroOpenExplorer(ctx context.Context, name string) (any, *apperr.Error) {
-	name, appErr := validateName(name)
+	name, release, appErr := s.useDistro(name)
 	if appErr != nil {
 		return nil, appErr
 	}
+	defer release()
 	if _, _, found, appErr := s.lookup(ctx, name); appErr != nil {
 		return nil, appErr
 	} else if !found {
@@ -818,17 +846,26 @@ func (s *Service) DistroInstall(ctx context.Context, emitter *dbxpluginsdk.Emitt
 		return nil, apperr.Conflict("发行版已存在: "+name, "请更换名称", "")
 	}
 	args := []string{"--install", "--distribution", name, "--no-launch"}
+	var destination string
 	if location := strings.TrimSpace(params.Location); location != "" {
 		absolute, appErr := absolutePath(location)
 		if appErr != nil {
 			return nil, appErr
 		}
+		destination = cleanBase(absolute)
 		args = append(args, "--location", absolute)
 	}
 	if params.Version != 0 {
 		args = append(args, "--version", strconv.Itoa(params.Version))
 	}
-	return s.startJob("wsl/distros/install", emitter, func(jobCtx context.Context, job *jobs.Job) (any, *apperr.Error) {
+	return s.startDiskJob(name, "wsl/distros/install", emitter, func(jobCtx context.Context, job *jobs.Job) (any, *apperr.Error) {
+		if destination != "" {
+			release, e := s.destinations.exclusive(destination)
+			if e != nil {
+				return nil, e
+			}
+			defer release()
+		}
 		_, appErr := s.streamJob(jobCtx, job, execx.Request{Tool: execx.ToolWSL, Args: args}, func(stream, text string) {
 			job.Line(stream, text)
 		})

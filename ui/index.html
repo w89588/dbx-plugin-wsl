@@ -398,7 +398,7 @@ tr:hover .row-actions, tr:focus-within .row-actions{ opacity:1; }
 }
 .drawer.open{ transform:none; }
 .drawer-head{ display:flex; align-items:flex-start; gap:10px; padding:17px 18px 13px; border-bottom:1px solid var(--line); }
-.drawer-head .dh-copy{ min-width:0; }
+.drawer-head .dh-copy{ min-width:0; flex:1; }
 .drawer-head h2{ font-size:14.5px; font-weight:700; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .drawer-head .sub{ font-size:11.5px; color:var(--muted); margin-top:2px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .drawer-body{ flex:1; overflow:auto; padding:16px 18px 26px; }
@@ -454,6 +454,9 @@ tr:hover .row-actions, tr:focus-within .row-actions{ opacity:1; }
 .log-err{ color:var(--red); }
 
 /* ---------- toast ---------- */
+@media (min-width:930px) {
+  body:has(#drawer:not([hidden])) .toasts{ right:auto; left:18px; }
+}
 .toasts{ position:fixed; right:18px; top:74px; z-index:90; display:flex; flex-direction:column; gap:8px; width:min(360px, calc(100vw - 36px)); pointer-events:none; }
 .toast{
   pointer-events:auto; display:flex; align-items:flex-start; gap:9px; padding:11px 12px;
@@ -641,6 +644,17 @@ tr:hover .row-actions, tr:focus-within .row-actions{ opacity:1; }
 @media (prefers-reduced-motion: reduce){
   *,*::before,*::after{ animation-duration:.001ms !important; animation-iteration-count:1 !important; transition-duration:.001ms !important; scroll-behavior:auto !important; }
 }
+.path-picker{display:flex;gap:8px;align-items:center}
+.path-picker .ctl{flex:1;min-width:0;width:0}
+.path-picker .btn{flex:none}
+.session-bar{display:flex;align-items:center;gap:8px;margin-bottom:12px;flex-wrap:wrap}
+.session-bar .ctl{max-width:min(100%,340px)}
+.disk-summary{display:grid;grid-template-columns:repeat(auto-fit,minmax(125px,1fr));gap:10px;margin:14px 0}
+.disk-summary>div{border:1px solid var(--line);border-radius:10px;padding:12px;min-width:0}
+.disk-summary strong{display:block;font-size:16px;margin-top:6px}
+.review-text{overflow-wrap:anywhere;white-space:pre-wrap;max-height:270px;overflow:auto}
+.preview-grid{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(min(220px,100%),1fr))}
+.preview-grid>div{min-width:0}
 </style>
 </head>
 <body>
@@ -763,7 +777,7 @@ tr:hover .row-actions, tr:focus-within .row-actions{ opacity:1; }
    0. Constants
    ============================================================ */
 const HOST = window.dbxPlugin;
-const APP_VERSION = '0.1.4';
+const APP_VERSION = '0.1.5';
 const PROJECT_URL = 'https://github.com/w89588/dbx-plugin-wsl';
 const JOB_LINE_LIMIT = 2000;
 const JOB_BYTE_LIMIT = 512 * 1024;
@@ -1045,6 +1059,7 @@ function prettyJson(value) {
    ============================================================ */
 const S = {
   booted: false,
+  sessionId:0, sessions:null,
   route: 'dashboard',
   hostLocale: 'en',
   lastRefresh: 0,
@@ -1062,7 +1077,7 @@ const S = {
   idle: { status: 'idle', policy: null, mode: 'keepAlive', instanceSeconds: 15, vmSeconds: 60, busy: false, error: null, restartRequired: false },
   online: { status: 'idle', items: [], error: null },
   jobs: new Map(),
-  events: { active: false, jobId: null, list: [], paused: false, at: 0 },
+  events: { active: false, jobId: null, changing:false, starting:false, pending:[], generation:0, list: [], paused: false, at: 0 },
   console: { tool: 'wsl', input: '', running: false, result: null, error: null, history: [] },
   filters: { distros: '', containers: '', images: '', volumes: '', networks: '', events: '', eventType: 'all' },
   show: { containersStopped: true },
@@ -1093,6 +1108,8 @@ function toError(raw) {
 async function invoke(method, params, options) {
   if (!HOST || typeof HOST.invoke !== 'function') throw toError({ message: 'DBX host bridge is unavailable', data: { code: 'INTERNAL' } });
   try {
+    const scoped = (method.startsWith('wslc/') && method !== 'wslc/sessions/list') || method === 'resources/subscribe';
+    if (scoped && S.sessionId) params = {...params,sessionId:S.sessionId};
     return await HOST.invoke(method, params || {}, options || {});
   } catch (error) {
     throw toError(error);
@@ -1223,8 +1240,15 @@ function toast(kind, title, body, options) {
    6. Drawer
    ============================================================ */
 let drawerCloseTimer = null;
+function clearRoutineToasts() {
+  for (const node of $$('#toasts .toast:is(.success,.info):not(:has([data-toast-action],[data-toast-retry]))')) {
+    clearTimeout(toastTimers.get(node));
+    node.remove();
+  }
+}
 function openDrawer(options) {
   clearTimeout(drawerCloseTimer);
+  clearRoutineToasts();
   S.ui.drawer = Object.assign({ body: '', foot: '', subtitle: '' }, options);
   renderDrawer();
   const drawer = $('#drawer'), backdrop = $('#drawer-backdrop');
@@ -1259,6 +1283,7 @@ function closeDrawer() {
 let dialogCloseTimer = null;
 function showDialog(options) {
   clearTimeout(dialogCloseTimer);
+  clearRoutineToasts();
   S.ui.dialog = Object.assign({ actions: [], wide: false, values: {} }, options);
   const dialog = S.ui.dialog;
   const rootEl = $('#dialog-root');
@@ -1286,6 +1311,14 @@ function renderDialog() {
     '<div class="dialog-body">' + (d.body || '') + '</div>' +
     '<div class="dialog-error" id="dialog-error" hidden></div>' +
     '<div class="dialog-foot"><span class="spacer"></span>' + actions + '<span style="width:2px"></span>' + cancel + submit + '</div></div>';
+  for (const [name,mode] of Object.entries(d.pickers || {})) {
+    const input = root.querySelector('input[name="'+name+'"]');
+    if (!input) continue;
+    const row = document.createElement('div');
+    row.className = 'path-picker';
+    input.replaceWith(row); row.appendChild(input);
+    row.insertAdjacentHTML('beforeend',labelAction('folder',mode === 'parent' ? wText('选择父目录','Parent') : wText('浏览','Browse'),'path.pick',{field:name,mode}));
+  }
   if (d.error) setDialogError(d.error);
 }
 function closeDialog(result) {
@@ -1300,6 +1333,25 @@ function closeDialog(result) {
     root.hidden = true; backdrop.hidden = true; root.innerHTML = ''; root.style.opacity = ''; root.style.transition = '';
   }, 150);
   if (d && typeof d.onClose === 'function') d.onClose(result === undefined ? null : result);
+}
+async function pickDialogPath(data) {
+  const dialog = S.ui.dialog;
+  const input = $('#dialog-root input[name="'+data.field+'"]');
+  if (!dialog || !input) return;
+  const mode = data.mode;
+  const folder = mode === 'folder' || mode === 'parent';
+  const result = await invoke(folder ? 'system/folder/select' : 'system/file/select',folder ? {} : {mode},{timeoutMs:130000});
+  if (!result?.path || dialog !== S.ui.dialog || !input.isConnected) return;
+  let path = result.path;
+  if (mode === 'parent') {
+    const name = dialog.folderName || dialogValues().name?.trim();
+    if (!name || /[\\/:*?"<>|]/.test(name) || /^\.+$/.test(name)) {
+      setDialogError({message:wText('请先填写有效的新名称','Enter a valid name first')}); return;
+    }
+    path = path.replace(/[\\/]+$/,'')+'\\'+name;
+  }
+  input.value = path;
+  input.dispatchEvent(new Event('input',{bubbles:true}));
 }
 function dialogValues() {
   const root = $('#dialog-root');
@@ -1333,17 +1385,20 @@ function setDialogBusy(busy) {
 }
 async function submitDialog() {
   const d = S.ui.dialog;
-  if (!d || !d.onSubmit) return;
+  if (!d || !d.onSubmit || d.busy || d.jobStarted) return;
+  d.busy = true;
   clearDialogError();
   const values = dialogValues();
   d.values = values;
   setDialogBusy(true);
   try {
     const result = await d.onSubmit(values, d);
-    if (result !== false) closeDialog('submitted');
+    if (result !== false && S.ui.dialog === d) closeDialog('submitted');
   } catch (error) {
-    setDialogError(error);
+    if (S.ui.dialog === d) setDialogError(error);
+    else toast('error', t('err.title'),error.message);
   } finally {
+    d.busy = false;
     if (S.ui.dialog === d) setDialogBusy(false);
   }
 }
@@ -1382,6 +1437,14 @@ function jobTitleFor(method, params) {
   const p = params || {};
   const target = p.name || p.id || p.ref || p.path || (Array.isArray(p.names) ? p.names.join(', ') : '') || (Array.isArray(p.refs) ? p.refs.join(', ') : '');
   const labels = {
+    'wsl/distros/move': wText('迁移发行版','Move distribution'),
+    'wsl/distros/compactJob': wText('压缩磁盘','Compact disk'),
+    'wslc/images/push': wText('推送镜像','Push image'),
+    'wslc/containers/copy': wText('复制文件','Copy file'),
+    'backups/create': wText('创建备份','Create backup'),
+    'backups/restore': wText('恢复备份','Restore backup'),
+    'backups/verify': wText('校验备份','Verify backup'),
+    'backups/relink': wText('重新关联备份','Relink archive'),
     'wsl/distros/export': isZh() ? '导出发行版' : 'Export distribution',
     'wsl/distros/import': isZh() ? '导入发行版' : 'Import distribution',
     'wsl/distros/install': isZh() ? '安装发行版' : 'Install distribution',
@@ -1405,7 +1468,8 @@ function ensureJob(jobId, meta) {
   if (job) {
     if (!job.method && info.method) job.method = info.method;
     if (!job.params && info.params) job.params = info.params;
-    if (info.title && job.title === jobId) job.title = info.title;
+    if (info.title && (job.title === jobId || info.params)) job.title = info.title;
+    updateJobStatus(job);
     return job;
   }
   job = {
@@ -1418,6 +1482,7 @@ function ensureJob(jobId, meta) {
     lineCount: 0,
     bytes: 0,
     startedAt: info.startedAt || Date.now(),
+    sessionId: info.sessionId || 0,
     exitCode: null,
     error: null,
     result: null,
@@ -1439,6 +1504,7 @@ function jobStatusChip(job) {
     completed: ['run', t('jobs.completed')],
     failed: ['err', t('jobs.failed')],
     cancelled: ['stop', t('jobs.cancelled')],
+    unknown: ['warn', wText('已断开，结果待核实','Disconnected · status unknown')],
   };
   const [cls, label] = map[job.status] || ['stop', job.status];
   return '<span class="badge ' + cls + ' job-badge">' + (job.status === 'running' ? '<span class="mini-spinner"></span>' : '<span class="dot"></span>') + esc(label) + '</span>';
@@ -1483,7 +1549,7 @@ function updateJobPanel() {
     S.ui.jobsOpen = false;
     return;
   }
-  if (running > 0) S.ui.jobsOpen = true;
+  if (running > 0) { S.ui.jobsOpen = true; scheduleJobCheck(); }
   panel.classList.toggle('collapsed', !S.ui.jobsOpen);
   const head = panel.querySelector('.jobpanel-head');
   if (head) head.setAttribute('aria-expanded', String(!!S.ui.jobsOpen));
@@ -1496,6 +1562,7 @@ function updateJobPanel() {
 }
 function updateJobStatus(job) {
   if (!job.cardEl || !job.cardEl.isConnected) return;
+  job.cardEl.querySelector('.job-name').textContent = job.title;
   const status = job.cardEl.querySelector('[data-role=status]');
   if (status) status.innerHTML = jobStatusChip(job);
   const cancelBtn = job.cardEl.querySelector('[data-act="jobs.cancel"]');
@@ -1503,6 +1570,7 @@ function updateJobStatus(job) {
   const meta = job.cardEl.querySelector('[data-role=meta]');
   if (meta) {
     const parts = [t('jobs.startedAt', { time: fmtTime(job.startedAt) })];
+    if (job.sessionId) parts.push(wText('会话 #','Session #') + job.sessionId);
     if (job.durationMs != null) parts.push(fmtDuration(job.durationMs));
     meta.textContent = parts.join(' · ');
   }
@@ -1625,15 +1693,36 @@ function renderJobAuth(job) {
     '<div class="ja-copy"><div class="ja-title">' + esc(registryErrorTitle(code)) + '</div><div class="ja-body">' + esc(registryErrorHint(code, job.error)) + '</div></div>' +
     '<button class="btn xs' + (warn ? '' : ' danger') + '" type="button" data-act="registry.goto" data-server="' + attr(server) + '">' + icon('key', 'sm') + esc(t('registry.goLogin')) + '</button>';
 }
-function onJobEnd(params) {
+function jobResultText(job) {
+  const {before, after, verified} = job.result;
+  if (verified && before && after) {
+    if (job.method === 'wsl/distros/move') return wText('已核实磁盘位置 ','Verified disk location ') + after.vhdPath;
+    if (job.method === 'wsl/distros/compactJob') {
+      const allocated = before.allocatedBytes != null && after.allocatedBytes != null;
+      const field = allocated ? 'allocatedBytes' : 'vhdBytes';
+      const diff = before[field] - after[field];
+      const label = allocated ? wText('实际占用 ','Allocated ') : wText('文件长度 ','File size ');
+      return label + fmtBytes(before[field]) + ' → ' + fmtBytes(after[field]) +
+        (allocated && diff > 0 ? wText('，释放 ',' · Freed ') + fmtBytes(diff) : '');
+    }
+  }
+  return t('jobs.result') + ': ' + JSON.stringify(job.result);
+}
+function onJobEnd(params, fromSnapshot = false) {
   if (!params || !params.jobId) return;
   const known = S.jobs.get(params.jobId);
-  if (known && params.sequence && params.sequence <= known.sequence) return;
+  if (known && (known.ended || (params.sequence && params.sequence <= known.sequence))) return;
   const job = known || ensureJob(params.jobId, { title: params.jobId });
+  job.ended = true;
+  job.sessionId = params.sessionId ?? job.sessionId;
+  if (!job.method && params.method) {
+    job.method = params.method;
+    job.title = jobTitleFor(job.method, job.params);
+  }
   if (known && !known.method) { invoke('jobs/get', { jobId: params.jobId }).then((info) => { if (info && info.method) { job.method = info.method; job.title = jobTitleFor(info.method, info.params); job.params = info.params || job.params; } }).catch(() => {}); }
   job.status = params.status || jobEndedState(params);
   job.sequence = Math.max(job.sequence, params.sequence || 0);
-  if (params.sequence) reconcileJob(job); // snapshot also recovers missing final output
+  if (!fromSnapshot && params.sequence) reconcileJob(job); // snapshot also recovers missing final output
   job.exitCode = params.exitCode;
   job.error = params.error || null;
   job.result = params.result || null;
@@ -1641,9 +1730,9 @@ function onJobEnd(params) {
   if (!job.params && known) job.params = known.params || null;
   job.registry = registryOfJob(job);
   updateJobStatus(job);
-  if (params.result) setJobResult(job, t('jobs.result') + ': ' + JSON.stringify(params.result));
+  if (params.result) setJobResult(job, jobResultText(job));
   renderJobAuth(job);
-  const quiet = job.method === 'wslc/events/start' && job.status === 'cancelled';
+  const quiet = job.historical || (job.method === 'wslc/events/start' && job.status === 'cancelled');
   if (!quiet) {
     if (job.status === 'completed') toast('success', t('toast.jobDone', { title: job.title }), job.durationMs != null ? fmtDuration(job.durationMs) : '');
     else if (job.status === 'cancelled') toast('warn', t('toast.jobCancelled', { title: job.title }));
@@ -1656,14 +1745,16 @@ function onJobEnd(params) {
     } else toast('error', t('toast.jobFailed', { title: job.title }), (params.error && (params.error.hint || params.error.message)) || '');
   }
   if (S.ui.dialog && S.ui.dialog.jobId === params.jobId) finishDialogJob(job);
-  if (job.method === 'wslc/events/start') {
+  if (job.method === 'wslc/events/start' && job.id === S.events.jobId) {
     S.events.active = false;
     S.events.jobId = null;
     if (S.route === 'events') renderPage();
     else syncChrome();
   }
-  if (job.method.startsWith('backups/')) loadBackups();
-  refreshAfterJob();
+  if (!job.historical) {
+    if (job.method.startsWith('backups/')) loadBackups();
+    if (!['backups/verify','backups/relink','wslc/images/push','wslc/containers/copy'].includes(job.method)) refreshAfterJob();
+  }
   updateJobPanel();
 }
 function cleanJobs() {
@@ -1676,32 +1767,66 @@ function cleanJobs() {
   if (S.jobs.size === 0) S.ui.jobsOpen = false;
   updateJobPanel();
 }
+// Job completion can be lost on routes without a resource subscription.
+let jobCheckTimer;
+function scheduleJobCheck() {
+  if (jobCheckTimer || document.visibilityState !== 'visible') return;
+  jobCheckTimer = setTimeout(() => {
+    jobCheckTimer = null;
+    checkRunningJobs();
+  }, 10000);
+}
+function checkRunningJobs() {
+  if (document.visibilityState !== 'visible') return;
+  const pending = Array.from(S.jobs.values()).filter(j => j.status === 'running');
+  for (const job of pending) reconcileJob(job);
+  if (pending.length) scheduleJobCheck();
+}
 async function reconcileJob(job) {
   if (job.reconciling) { job.reconcileAgain = true; return; }
   job.reconciling = true;
   try {
     const info = await invoke('jobs/get', {jobId:job.id});
-    if (!info || (info.sequence || 0) < job.sequence) return;
-    job.sequence = info.sequence || 0;
+    if (!info || (info.jobId && info.jobId !== job.id) || S.jobs.get(job.id) !== job || (info.sequence || 0) < job.sequence) return;
     job.method = info.method || job.method;
+    job.sessionId = info.sessionId ?? job.sessionId;
     job.title = jobTitleFor(job.method, job.params);
-    job.status = info.status || job.status;
-    job.exitCode = info.exitCode; job.error = info.error; job.durationMs = info.durationMs;
-    job.lines = []; job.lineCount = 0; job.bytes = 0;
-    if (job.logEl) job.logEl.replaceChildren();
-    for (const line of info.lines || []) appendJobLine(job, line.stream, line.text);
-    if (info.result) setJobResult(job, t('jobs.result') + ': ' + JSON.stringify(info.result));
+    if (!job.hasSnapshot || job.snapshotSequence !== info.sequence) {
+      job.lines = []; job.lineCount = 0; job.bytes = 0;
+      if (job.logEl) job.logEl.replaceChildren();
+      for (const line of info.lines || []) appendJobLine(job, line.stream, line.text);
+      job.hasSnapshot = true;
+      job.snapshotSequence = info.sequence;
+    }
+    if (!job.ended && ['completed','failed','cancelled'].includes(info.status)) {
+      onJobEnd({...info, jobId:job.id}, true);
+      return;
+    }
+    job.sequence = info.sequence || 0;
+    job.durationMs = info.durationMs;
     updateJobStatus(job); renderJobAuth(job);
-  } catch (error) { /* A retired sidecar's jobs cannot be resumed. */ }
-  finally { job.reconciling = false; if (job.reconcileAgain) { job.reconcileAgain = false; reconcileJob(job); } }
+  } catch (error) {
+    if (error.code === 'NOT_FOUND' && job.status === 'running') {
+      job.status = 'unknown';
+      if (S.events.jobId === job.id) { S.events.active = false; S.events.jobId = null; requestRender(); }
+      if (S.ui.dialog?.jobId === job.id) markDialogJobStatus(wText('连接中断，请检查实际结果','Connection lost. Check the result.'),'warn');
+      updateJobStatus(job); updateJobPanel();
+    }
+  } finally {
+    job.reconciling = false;
+    if (job.reconcileAgain) { job.reconcileAgain = false; reconcileJob(job); }
+  }
 }
 async function resumeJobs() {
   try {
     const res = await invoke('jobs/list', {includeCompleted:true});
     for (const item of (res && res.jobs) || []) {
+      const known = S.jobs.has(item.jobId);
       const job = ensureJob(item.jobId, {method:item.method, title:jobTitleFor(item.method), startedAt:item.startedAt});
+      if (!known) job.historical = true;
       await reconcileJob(job);
-      if (item.method === 'wslc/events/start' && job.status === 'running') { S.events.active = true; S.events.jobId = item.jobId; }
+      job.historical = false;
+      if (item.method === 'wslc/events/start' && (item.sessionId || 0) === S.sessionId && job.status === 'running' && !S.events.changing) { S.events.active = true; S.events.jobId = item.jobId; }
     }
     updateJobPanel();
   } catch (error) { /* Older hosts may not expose job history. */ }
@@ -1808,7 +1933,12 @@ function normalizeWslcEvent(raw) {
   };
 }
 function onWslcEvent(params) {
-  if (!params || !params.event) return;
+  if (!params || !params.event || (params.sessionId || 0) !== S.sessionId) return;
+  if (S.events.starting) {
+    if (S.events.pending.length < EVENT_LIMIT) S.events.pending.push(params);
+    return;
+  }
+  if (!S.events.active || !params.jobId || params.jobId !== S.events.jobId) return;
   const ev = normalizeWslcEvent(params.event);
   S.events.list.unshift(ev);
   if (S.events.list.length > EVENT_LIMIT) S.events.list.length = EVENT_LIMIT;
@@ -2055,13 +2185,23 @@ async function loadOnline() {
     state.error = res && res.error ? toError({ message: res.error }) : null;
     state.status = 'ready';
   } catch (error) { state.error = toError(error); state.status = 'error'; }
+  const wrap = $('#online-distros-wrap');
+  const options = $('#online-distros');
+  if (wrap && options && S.ui.dialog?.online) {
+    wrap.innerHTML = onlineDistrosHtml();
+    options.replaceChildren(...state.items.map(d => new Option(d.friendlyName || d.name, d.name)));
+  }
   requestRender();
 }
 async function loadEventJobState() {
+  if (S.events.changing) return;
+  const generation = ++S.events.generation;
   try {
     const res = await invoke('jobs/list', {}, { timeoutMs: 15000 });
     const jobs = (res && res.jobs) || [];
-    const stream = jobs.find((job) => job.method === 'wslc/events/start');
+    if (generation !== S.events.generation) return;
+    const stream = jobs.find(job => job.method === 'wslc/events/start' &&
+      (job.sessionId || 0) === S.sessionId && !S.jobs.get(job.jobId)?.ended);
     S.events.active = !!stream;
     S.events.jobId = stream ? stream.jobId : null;
   } catch (error) { /* ignore */ }
@@ -2258,6 +2398,36 @@ function renderPage(options) {
   content.scrollTop = opts.resetScroll ? 0 : scroll;
   syncChrome();
 }
+function sessionToolbar(route) {
+  if (!hasWslc() || !['dashboard','containers','images','volumes','networks','events'].includes(route)) return '';
+  const list = S.sessions || S.system.info?.wslc?.server?.sessions || [];
+  const choices = list.filter(s => Number(s.id) > 0);
+  if (S.sessionId && !choices.some(s => Number(s.id) === S.sessionId)) choices.push({id:S.sessionId,displayName:wText('待核实','Check session')});
+  const options = choices.map(s=>'<option value="'+attr(s.id)+'" '+(Number(s.id)===S.sessionId?'selected':'')+'>'+esc('#'+s.id+'  '+(s.displayName || s.name || ''))+'</option>').join('');
+  return '<div class="session-bar" data-resource-key="sessions"><label class="small muted" for="session-id">'+esc(wText('容器会话','WSLC session'))+'</label>'+
+    '<select id="session-id" class="ctl" data-change="session"><option value="0">'+esc(wText('默认会话','Default session'))+'</option>'+options+'</select>'+
+    iconAction('refresh',wText('更新会话列表','Refresh sessions'),'sessions.refresh')+'</div>';
+}
+function switchSession(id) {
+  if (id === S.sessionId || !Number.isSafeInteger(id) || id < 0) return;
+  if (S.events.active || S.events.changing) {
+    toast('warn',wText('切换会话前请停止事件订阅','Stop the event stream before switching sessions.'));
+    $('#session-id').value = String(S.sessionId);
+    return;
+  }
+  stopResourceStream();
+  S.sessionId = id;
+  S.events.generation++;
+  S.events.list = [];
+  S.events.paused = false;
+  S.events.at = 0;
+  S.registry.loggedInServer = '';
+  S.registry.status = null;
+  for (const name of ['containers','images','stats','networks','volumes']) {
+    S[name] = {status:'idle',items:[],count:0,error:null,at:0};
+  }
+  navigate(S.route,{force:true});
+}
 function pageHtml(route) {
   if (S.system.status === 'error' && !S.system.info) {
     return '<div class="fade-in">' + errorHtmlPage(S.system.error) + '</div>';
@@ -2267,7 +2437,7 @@ function pageHtml(route) {
   }
   const page = PAGE[route];
   if (!page) return '';
-  try { return page.html(); }
+  try { return sessionToolbar(route) + page.html(); }
   catch (error) { return '<div class="fade-in">' + errorBannerHtml(toError(error), { scope: route }) + '</div>'; }
 }
 function errorHtmlPage(error) {
@@ -2344,7 +2514,7 @@ function onResourceEvent(method, params) {
   resourceFeed.heardAt = Date.now();
   const wasLive = resourceFeed.status === 'live';
   resourceFeed.status = 'live';
-  if (method === 'resources/heartbeat') { if (params.sequence != null && params.sequence !== resourceFeed.sequence) { stopResourceStream(); setupResourceStream(); return; } for (const job of S.jobs.values()) if (job.status === 'running') reconcileJob(job); if (!wasLive) requestRender(); return; }
+  if (method === 'resources/heartbeat') { if (params.sequence != null && params.sequence !== resourceFeed.sequence) { stopResourceStream(); setupResourceStream(); return; } if (!wasLive) { checkRunningJobs(); requestRender(); } return; }
   if (!Number.isSafeInteger(params.sequence) || params.sequence <= resourceFeed.sequence) return;
   if (params.sequence !== resourceFeed.sequence + 1) { stopResourceStream(); setupResourceStream(); return; }
   resourceFeed.sequence = params.sequence;
@@ -2369,7 +2539,7 @@ function onResourceEvent(method, params) {
   requestRender(); syncChrome();
 }
 function setupVisibility() {
-  document.addEventListener('visibilitychange', setupResourceStream);
+  document.addEventListener('visibilitychange', () => { setupResourceStream(); checkRunningJobs(); });
   window.addEventListener('pagehide', stopResourceStream);
 }
 
@@ -2391,13 +2561,31 @@ async function copyText(text) {
   } catch (error) { toast('error', t('err.title'), String(error)); }
 }
 async function toggleEventsStream(enable) {
+  if (S.events.changing) return;
+  S.events.changing = true;
+  S.events.starting = enable;
+  S.events.pending = [];
+  S.events.generation++;
+  try { await changeEventsStream(enable); }
+  finally {
+    S.events.changing = false;
+    S.events.starting = false;
+    for (const event of S.events.pending) onWslcEvent(event);
+    S.events.pending = [];
+    renderPage();
+    syncChrome();
+  }
+}
+async function changeEventsStream(enable) {
   if (enable) {
     if (S.events.active) return;
     try {
       const res = await invoke('wslc/events/start', { since: '', until: '', filters: [] });
       if (!res || !res.jobId) throw toError({ message: t('events.startFailed') });
+      const job = ensureJob(res.jobId, { method: 'wslc/events/start', title: jobTitleFor('wslc/events/start') });
+      if (job.ended) return;
+      job.sessionId = S.sessionId;
       S.events.active = true; S.events.jobId = res.jobId; S.events.paused = false;
-      ensureJob(res.jobId, { method: 'wslc/events/start', title: jobTitleFor('wslc/events/start') });
       S.ui.jobsOpen = true; updateJobPanel();
       toast('success', t('events.startedToast'));
     } catch (error) { toast('error', t('events.startFailed'), error.message); }
@@ -2407,12 +2595,22 @@ async function toggleEventsStream(enable) {
     if (jobId) {
       const job = S.jobs.get(jobId);
       if (job) job.cancelRequested = true;
-      try { await invoke('wslc/events/stop', { jobId }); } catch (error) { try { await invoke('jobs/cancel', { jobId }); } catch (error2) { /* ignore */ } }
+      try {
+        await invoke('wslc/events/stop', { jobId });
+      } catch (error) {
+        try { await invoke('jobs/cancel', { jobId }); }
+        catch (failure) {
+          if (!job?.ended && failure.code !== 'NOT_FOUND') {
+            S.events.active = true; S.events.jobId = jobId;
+            if (job) job.cancelRequested = false;
+            toast('error',t('err.title'),failure.message);
+            return;
+          }
+        }
+      }
     }
     toast('info', t('events.stoppedToast'));
   }
-  renderPage();
-  syncChrome();
 }
 /* ============================================================
    14. Render helpers shared by pages
@@ -2624,7 +2822,7 @@ PAGE.distros = {
           '<td><div class="cell-main"><span class="truncate" style="max-width:190px" title="' + attr(dist.name) + '">' + esc(dist.name) + '</span>' + (dist.isDefault ? '<span class="badge accent" style="height:17px;font-size:9.5px">' + esc(t('common.default')) + '</span>' : '') + '</div><div class="cell-sub mono">' + esc((dist.guid || '').slice(0, 14)) + '</div></td>' +
           '<td>' + stateBadge(dist.state) + '</td>' +
           '<td><span class="chip">v' + esc(dist.version || '?') + '</span></td>' +
-          '<td class="hide-sm"><div class="cell-main nowrap" title="' + attr(vhd) + '">' + esc(vhd) + '</div><div class="cell-sub">' + (dist.sparse ? 'sparse' : '') + '</div></td>' +
+          '<td class="hide-sm"><div class="cell-main nowrap" title="' + attr(vhd) + '">' + esc(vhd) + '</div><div class="cell-sub">' + (dist.version === 2 ? sparseLabel(dist.sparse) : '') + '</div></td>' +
           '<td class="hide-sm"><span class="path-text mono small" title="' + attr(path) + '">' + esc(path) + '</span></td>' +
           '<td>' + actions + '</td></tr>';
       }).join('') + '</tbody></table></div>';
@@ -2659,17 +2857,26 @@ function distroDetailBody(info) {
     '<div class="console-input-row"><input class="ctl console-input" data-field="distro-exec" placeholder="' + attr(t('distros.exec.placeholder')) + '" spellcheck="false" /><button class="btn primary" type="button" data-act="distros.exec.run" data-name="' + attr(info.name) + '">' + icon('play', 'sm') + esc(t('distros.exec.run')) + '</button></div>' +
     '<div id="distro-exec-result" class="mt12"></div></div>';
 }
-async function openDistroDetail(name) {
+async function openDistroDetail(name, readLive = false) {
+  const dist = distroByName(name);
+  if (!readLive && distroState(dist) !== 'running') {
+    openDrawer({title:name, subtitle:t('distros.detail.title'),
+      body:diskSummary(dist || {})+'<p class="review-text mono">'+esc(dist?.basePath || '')+'</p><div class="notice info">'+esc(t('distros.detail.startWarning'))+'</div>',
+      foot:labelAction('play',wText('启动并读取系统详情','Start and read details'),'distros.readLive',{name},'primary')});
+    return;
+  }
   openDrawer({
     title: name,
     subtitle: t('distros.detail.title'),
     body: '<div class="notice info">' + icon('info', 'sm') + '<div>' + esc(t('distros.detail.startWarning')) + '</div></div><div class="mt12">' + skeletonRows(5, 2) + '</div>',
   });
+  const current = S.ui.drawer;
   try {
     const info = await invoke('wsl/distros/info', { name }, { timeoutMs: 90000 });
-    updateDrawer({ subtitle: t('distros.detail.title') + ' · WSL ' + (info.running ? t('status.running') : t('status.stopped')), body: distroDetailBody(info) });
+    if (current !== S.ui.drawer) return;
+    updateDrawer({ subtitle: t('distros.detail.title') + ' · WSL ' + (info.running ? t('status.running') : t('status.stopped')), body: diskSummary(dist || {}) + distroDetailBody(info) });
   } catch (error) {
-    updateDrawer({ body: errorBannerHtml(error, { scope: 'distros' }) });
+    if (current === S.ui.drawer) updateDrawer({ body: errorBannerHtml(error, { scope: 'distros' }) });
   }
 }
 function runResultHtml(result, emptyMessage) {
@@ -2716,6 +2923,7 @@ function openDistroExecDialog(name) {
 function openInstallDistroDialog() {
   loadOnline();
   showDialog({
+    online:true, pickers: {location:'folder'},
     title: t('distros.install.title'),
     subtitle: t('distros.install.sub'),
     body: '<div class="form-grid">' +
@@ -2731,10 +2939,8 @@ function openInstallDistroDialog() {
       const params = { name: values.name.trim(), version: Number(values.version) || 2 };
       if (values.location.trim()) params.location = values.location.trim();
       try {
-        const job = await startJob('wsl/distros/install', params);
+        await startJob('wsl/distros/install', params);
         closeDialog('started');
-        reconcileJob(job);
-  if (job.status === 'running') toast('info', t('toast.jobStarted', { title: job.title }));
       } catch (error) { setDialogError(error); return false; }
       return false;
     },
@@ -2742,24 +2948,25 @@ function openInstallDistroDialog() {
 }
 function onlineDistrosHtml() {
   if (S.online.status === 'loading') return '<div class="small muted">' + esc(t('distros.form.onlineLoading')) + '</div>';
-  if (S.online.error) return '<div class="small danger-text">' + esc(t('distros.form.onlineError')) + ' ' + esc(S.online.error.message || '') + '</div>';
+  if (S.online.error) return labelAction('refresh',wText('重试','Retry'),'distros.online.retry') +  '<div class="small danger-text">' + esc(t('distros.form.onlineError')) + ' ' + esc(S.online.error.message || '') + '</div>';
   if (!S.online.items.length) return '<div class="small muted">' + esc(t('distros.form.onlineError')) + '</div>';
   return '<div class="preset-chips">' + S.online.items.map((d) => '<button class="preset-chip" type="button" data-act="distros.install.pick" data-name="' + attr(d.name) + '">' + icon('download', 'sm') + esc(d.friendlyName || d.name) + '</button>').join('') + '</div>';
 }
 function openImportDistroDialog() {
   showDialog({
+    pickers: {path:'open',location:'folder'},
     title: t('distros.import.title'),
     subtitle: t('distros.import.sub'),
     body: '<div class="form-grid">' +
       '<div class="field"><label>' + esc(t('distros.form.name')) + ' <span class="req">*</span></label><input class="ctl" name="name" placeholder="Ubuntu-24.04" spellcheck="false" /></div>' +
       '<div class="field"><label>' + esc(t('distros.form.version')) + '</label><select class="ctl" name="version"><option value="2">WSL 2</option><option value="1">WSL 1</option></select></div>' +
       '<div class="field full"><label>' + esc(t('distros.form.tarPath')) + ' <span class="req">*</span></label><input class="ctl" name="path" placeholder="D:\\wsl-exports\\ubuntu.tar" spellcheck="false" /></div>' +
-      '<div class="field full"><label>' + esc(t('distros.form.location')) + '</label><input class="ctl" name="location" placeholder="D:\\WSL\\Ubuntu-24.04" spellcheck="false" /></div>' +
+      '<div class="field full"><label>' + esc(t('distros.form.location')) + ' <span class="req">*</span></label><input class="ctl" name="location" placeholder="D:\\WSL\\Ubuntu-24.04" spellcheck="false" /></div>' +
       '<div class="field full"><label class="check"><input type="checkbox" name="vhd" /> ' + esc(t('distros.form.vhd')) + '</label></div></div>',
     submitLabel: t('distros.import'),
     onClose() {},
     async onSubmit(values) {
-      if (!values.name.trim() || !values.path.trim()) { setDialogError({ message: t('common.required') }); return false; }
+      if (!values.name.trim() || !values.path.trim() || !values.location.trim()) { setDialogError({ message: t('common.required') }); return false; }
       const params = { name: values.name.trim(), path: values.path.trim(), version: Number(values.version) || 2, vhd: !!values.vhd };
       if (values.location.trim()) params.location = values.location.trim();
       try { await startJob('wsl/distros/import', params); closeDialog('started'); } catch (error) { setDialogError(error); return false; }
@@ -2769,6 +2976,7 @@ function openImportDistroDialog() {
 }
 function openExportDistroDialog(dist) {
   showDialog({
+    pickers: {path:'save'},
     title: t('distros.export.title'),
     subtitle: t('distros.export.message', { name: dist.name }),
     body: '<div class="form-grid">' +
@@ -2809,7 +3017,8 @@ function openDistroManageDialog(dist) {
     { icon: 'user', title: t('distros.action.defaultUser'), sub: 'wsl.conf default user', act: 'distros.manage.defaultUser', data: { name: dist.name } },
     { icon: 'download', title: t('distros.action.export'), sub: '.tar / .vhd', act: 'distros.manage.export', data: { name: dist.name } },
   ].filter(Boolean));
-  const advancedRow = advanced ? row([
+  const advancedRow = dist.version === 1 ? '' : advanced ? row([
+    { icon:'folder',title:wText('迁移磁盘','Move disk'),sub:wText('检查容量后迁至新目录','Review space and destination'),act:'distros.manage.move',data:{name:dist.name} },
     { icon: 'package', title: t('distros.action.compact'), sub: t('distros.manage.compactHint'), act: 'distros.manage.compact', data: { name: dist.name } },
     { icon: 'disc', title: t('distros.action.sparse'), sub: t('distros.manage.sparseHint'), act: 'distros.manage.sparse', data: { name: dist.name } },
     { icon: 'layers', title: t('distros.action.resize'), sub: t('distros.manage.sizePlaceholder'), act: 'distros.manage.resize', data: { name: dist.name } },
@@ -2818,7 +3027,7 @@ function openDistroManageDialog(dist) {
     title: t('distros.manage.title'),
     subtitle: t('distros.manage.sub', { name: dist.name, version: dist.version || '?' }),
     wide: true,
-    body: '<div class="small muted" style="margin-bottom:8px">' + esc(t('common.action')) + '</div>' + standard + '<div class="mt16 small muted" style="margin-bottom:8px">' + esc(t('common.advanced')) + '</div>' + advancedRow +
+    body: diskSummary(dist) + '<div class="small muted" style="margin-bottom:8px">' + esc(t('common.action')) + '</div>' + standard + '<div class="mt16 small muted" style="margin-bottom:8px">' + esc(t('common.advanced')) + '</div>' + advancedRow +
       (showDanger() ? '<div class="drawer-section"><h3 style="color:var(--danger)">' + icon('alert', 'sm') + esc(t('common.danger')) + '</h3><button class="btn danger" type="button" data-act="distros.unregister" data-name="' + attr(dist.name) + '">' + icon('trash', 'sm') + esc(t('distros.action.unregister')) + '</button></div>' : ''),
     submitLabel: null,
     onClose() {},
@@ -2865,17 +3074,52 @@ async function distroResize(dist) {
   try { await startJob('wsl/distros/resize', { name: dist.name, size: size.trim() }); } catch (error) { toast('error', t('err.title'), error.message); }
 }
 async function distroCompact(dist) {
-  const ok = await confirmAction({ title: t('distros.action.compact'), message: dist.name, warning: t('distros.manage.compactHint'), danger: false });
+  const ok = await confirmAction({title:t('distros.action.compact'),subtitle:dist.name,
+    message:wText('仅支持已停止的 WSL 2 发行版。压缩期间请勿启动该发行版。','Requires a stopped WSL 2 distribution. Keep it stopped during compaction.'),
+    confirmLabel:t('distros.action.compact'),danger:false});
   if (!ok) return;
-  try { await invoke('wsl/distros/compact', { name: dist.name }, { timeoutMs: 120000 }); toast('success', t('toast.actionDone', { action: t('distros.action.compact') })); loadDistros({ silent: true }); }
+  try { await startJob('wsl/distros/compactJob', {name:dist.name}); }
   catch (error) { toast('error', t('err.title'), error.message); }
 }
-async function distroSparse(dist) {
-  const target = !dist.sparse;
-  const ok = await confirmAction({ title: t('distros.action.sparse'), message: dist.name + ' → ' + (target ? 'sparse' : 'normal'), warning: t('distros.manage.sparseHint'), danger: false });
-  if (!ok) return;
-  try { await invoke('wsl/distros/sparse', { name: dist.name, sparse: target }); toast('success', t('toast.saved')); loadDistros({ silent: true }); }
-  catch (error) { toast('error', t('err.title'), error.message); }
+function sparseLabel(value) {
+  return value === true ? wText('稀疏已开','Sparse on') : value === false ? wText('稀疏已关','Sparse off') : wText('稀疏状态未知','Sparse unknown');
+}
+function diskSummary(dist) {
+  if (dist.version === 1) return '';
+  const stats = [[wText('VHD 文件长度','VHD length'),dist.vhdBytes || null],[wText('实际占用','Allocated'),dist.allocatedBytes],[wText('宿主盘可用','Host free'),dist.freeBytes]];
+  return '<div class="disk-summary">'+stats.map(([label,n])=>'<div><span class="small muted">'+esc(label)+'</span><strong>'+esc(n == null ? '—' : fmtBytes(n))+'</strong></div>').join('')+'</div>';
+}
+function distroSparse(dist) {
+  showDialog({title:t('distros.action.sparse'),subtitle:dist.name+' · '+sparseLabel(dist.sparse),
+    body:'<div class="field"><label>'+esc(wText('目标模式','Target mode'))+'</label><select class="ctl" name="sparse"><option value="">'+esc(wText('请选择','Choose'))+'</option><option value="true">'+esc(wText('开启稀疏','Enable sparse'))+'</option><option value="false">'+esc(wText('关闭稀疏','Disable sparse'))+'</option></select></div>',
+    async onSubmit(v) {
+      if (!v.sparse) { setDialogError({message:t('common.required')}); return false; }
+      await invoke('wsl/distros/sparse',{name:dist.name,sparse:v.sparse==='true'},{timeoutMs:145000});
+      toast('success',t('toast.saved')); loadDistros({silent:true});
+    }});
+}
+function openMoveDialog(dist) {
+  showDialog({title:wText('迁移发行版磁盘','Move distribution disk'),subtitle:dist.name,folderName:dist.name,pickers:{location:'parent'},
+    body:diskSummary(dist)+workflowField('location',wText('目标新目录','New destination folder'),'')+
+      '<p class="small muted">'+esc(wText('仅支持已停止的 WSL 2 发行版。会移动原磁盘，建议先校验备份。','Requires a stopped WSL 2 distribution. Verify a backup before moving the original disk.'))+'</p>',
+    submitLabel:wText('检查并预览','Check and preview'),
+    async onSubmit(v,d) {
+      const plan = await invoke('wsl/distros/movePlan',{name:dist.name,location:v.location.trim()},{timeoutMs:90000});
+      if (S.ui.dialog !== d) return false;
+      const {name,location,guid,source} = plan;
+      const last = plan.lastBackup ? fmtDate(plan.lastBackup.createdAt) : wText('暂无记录','No record');
+      showDialog({title:wText('确认迁移磁盘','Confirm move'),subtitle:name,
+        body:detailRows([
+          [wText('当前位置','Current location'),source],
+          [wText('目标目录','Destination'),location],
+          [wText('目标盘可用','Free space'),fmtBytes(plan.freeBytes)],
+          [wText('最近备份','Last backup'),last],
+        ])+
+        '<div class="notice warn">'+esc(wText('迁移期间请勿启动发行版或关闭 DBX。中断后请先核实磁盘位置。','Do not start the distribution or close DBX during the move. Check disk location after an interruption.'))+'</div>',
+        submitLabel:wText('迁移磁盘','Move disk'),submitKind:'danger',
+        async onSubmit(){await startJob('wsl/distros/move',{name,location,guid,source});}});
+      return false;
+    }});
 }
 async function distroAction(name, action) {
   const labels = { start: t('distros.action.start'), stop: t('distros.action.stop'), setDefault: t('distros.action.setDefault'), terminal: t('distros.action.terminal'), explorer: t('distros.action.explorer') };
@@ -2984,6 +3228,7 @@ PAGE.containers = {
           iconAction(running ? 'stop' : 'play', running ? t('common.stop') : t('common.start'), running ? 'containers.stop' : 'containers.start', { id: c.id }) +
           iconAction('scroll', t('containers.action.logs'), 'containers.logs', { id: c.id }) +
           iconAction('terminal', t('containers.action.exec'), 'containers.exec', { id: c.id }) +
+          (/(^|\/)(postgres|redis)([:@]|$)/i.test(c.image || '') ? iconAction('link',wText('数据库连接','Database endpoints'),'containers.connections',{id:c.id}) : '') +
           iconAction('info', t('containers.action.inspect'), 'containers.inspect', { id: c.id }) +
           iconAction('more', t('common.more'), 'containers.manage', { id: c.id }) + '</div>';
         return '<tr data-resource-key="' + attr(c.id) + '">' +
@@ -3007,6 +3252,66 @@ function pollIntervalText() {
 
 function containerById(id) { return (S.containers.items || []).find((c) => c.id === id || c.shortId === id || c.name === id) || null; }
 function containerName(id) { const c = containerById(id); return c ? (c.name || c.shortId || id) : id; }
+function advancedRunFields() {
+  const text = (name,label,placeholder) => '<div class="field"><label>'+esc(label)+'</label><input class="ctl" name="'+name+'" placeholder="'+attr(placeholder)+'"></div>';
+  const networks = (S.networks.items || []).map(n => '<option value="'+attr(n.name)+'"></option>').join('');
+  return '<details class="full"><summary>'+esc(wText('网络、重启策略与健康检查','Network, restart policy and health checks'))+'</summary><div class="form-grid mt12">'+
+    '<div class="field"><label>'+esc(wText('网络名称','Network'))+'</label><input class="ctl" list="run-networks" name="network"><datalist id="run-networks">'+networks+'</datalist></div>'+
+    '<div class="field"><label>'+esc(wText('重启策略','Restart policy'))+'</label><select class="ctl" name="restart"><option value="">'+esc(wText('默认','Default'))+'</option><option>always</option><option>on-failure</option><option>unless-stopped</option></select></div>'+
+    text('healthCmd',wText('健康检查命令','Health command'),'pg_isready')+
+    text('healthInterval',wText('间隔','Interval'),'30s')+text('healthTimeout',wText('超时','Timeout'),'5s')+
+    '<div class="field"><label>'+esc(wText('重试次数','Retries'))+'</label><input class="ctl" type="number" min="1" max="1000" name="healthRetries" placeholder="3"></div>'+
+    '<label class="check full"><input name="gpus" type="checkbox">'+esc(wText('允许容器访问全部 GPU','Expose all GPUs to this container'))+'</label></div></details>';
+}
+async function openConnections(id) {
+  const c = containerById(id);
+  closeDialog('next');
+  openDrawer({title:wText('数据库连接','Database endpoints'),subtitle:c?.name || id,body:skeletonRows(3,2)});
+  const drawer = S.ui.drawer;
+  try {
+    const res = await invoke('wslc/containers/connections',{id},{timeoutMs:95000});
+    if (drawer !== S.ui.drawer) return;
+    const state = res.running ? wText('容器运行中','Running') : wText('已停止','Stopped');
+    const health = {healthy:wText('健康','Healthy'),unhealthy:wText('异常','Unhealthy'),starting:wText('检查中','Starting')};
+    const status = state+' · '+(Object.hasOwn(health,res.health) ? health[res.health] : wText('未提供健康状态','No health check'));
+    const body = (res.connections || []).map(row => {
+      const fields = {type:row.kind,host:row.host,port:row.port};
+      if (row.username) fields.username = row.username;
+      if (row.database) fields.database = row.database;
+      const rows = [
+        [wText('主机','Host'),row.host],
+        [wText('连接端口','Host port'),row.port],
+        [wText('容器端口','Container port'),row.containerPort+'/tcp'],
+      ];
+      if (row.database) rows.push([wText('数据库','Database'),row.database]);
+      if (row.username) rows.push([wText('用户名','User'),row.username]);
+      return '<div class="drawer-section"><h3>'+esc(row.kind==='postgres'?'PostgreSQL':'Redis')+'</h3>'+
+        detailRows(rows)+
+        labelAction('copy',wText('复制无密码参数','Copy password-free JSON'),'copy',{copy:JSON.stringify(fields)})+'</div>';
+    }).join('');
+    updateDrawer({body:'<p class="badge '+(res.running?'run':'stop')+'">'+esc(status)+'</p>'+
+      (body || '<p>'+esc(wText('未识别到已发布的 PostgreSQL 5432 或 Redis 6379 端口。','No published PostgreSQL 5432 or Redis 6379 endpoint found.'))+'</p>')+
+      '<p class="small muted mt12">'+esc(wText('这里只显示映射信息。未测试数据库登录，不展示或复制密码。','Port mappings only. Database sign-in was not tested. No password is included.'))+'</p>'});
+  } catch(e) { if (S.ui.drawer === drawer) updateDrawer({body:errorBannerHtml(e)}); }
+}
+function openContainerCopy(id,direction) {
+  const upload = direction === 'upload';
+  const title = upload ? wText('上传至容器','Upload to container') : wText('下载到本机','Download to host');
+  const local = workflowField('localPath',wText('Windows 绝对路径','Windows absolute path'),'');
+  const remote = workflowField('containerPath',wText('容器绝对路径','Absolute path in container'),'');
+  showDialog({title,subtitle:containerById(id)?.name || id,pickers:{localPath:upload?'open':'save'},
+    body:'<div class="form-grid">'+(upload?local+remote:remote+local)+'</div><p class="notice warn">'+esc(upload?wText('同名容器文件可能被覆盖，请核对目标路径。','An existing container file may be overwritten.'):wText('请选择不存在的本机目标路径。','Choose a new local path.'))+'</p>',
+    submitLabel:title,async onSubmit(v){
+      if (!v.localPath.trim() || !v.containerPath.startsWith('/')) { setDialogError({message:t('common.required')}); return false; }
+      await startJob('wslc/containers/copy',{id,direction,localPath:v.localPath.trim(),containerPath:v.containerPath});
+    }});
+}
+async function pushImage(ref) {
+  if (!await confirmAction({title:wText('推送镜像','Push image'),message:ref,
+    warning:wText('镜像内容将上传至远端仓库，可能覆盖同名标签。','This uploads image contents and may replace the remote tag.'),
+    confirmLabel:wText('确认推送','Push')})) return;
+  await startJob('wslc/images/push',{ref});
+}
 function openRunContainerDialog() {
   const imageSuggestions = (S.images.items || []).filter((img) => img.repository && img.repository !== '<none>').map((img) => (img.repository + (img.tag && img.tag !== '<none>' ? ':' + img.tag : ''))).slice(0, 40);
   showDialog({
@@ -3024,6 +3329,7 @@ function openRunContainerDialog() {
       '<div class="field"><label>' + esc(t('containers.form.user')) + '</label><input class="ctl" name="user" placeholder="root" spellcheck="false" /></div>' +
       '<div class="field"><label>' + esc(t('containers.form.cpus')) + '</label><input class="ctl" name="cpus" placeholder="1.0" spellcheck="false" /></div>' +
       '<div class="field"><label>' + esc(t('containers.form.memory')) + '</label><input class="ctl" name="memory" placeholder="512M" spellcheck="false" /></div>' +
+      advancedRunFields() +
       '<div class="field full"><label class="check"><input type="checkbox" name="rm" /> ' + esc(t('containers.form.rm')) + '</label></div></div>',
     submitLabel: t('containers.run'),
     onClose() {},
@@ -3040,6 +3346,11 @@ function openRunContainerDialog() {
       if (values.cpus.trim()) params.cpus = values.cpus.trim();
       if (values.memory.trim()) params.memory = values.memory.trim();
       if (values.rm) params.rm = true;
+      for (const key of ['network','restart','healthCmd','healthInterval','healthTimeout']) {
+        if (values[key]?.trim()) params[key] = values[key].trim();
+      }
+      if (values.healthRetries) params.healthRetries = Number(values.healthRetries);
+      if (values.gpus) params.gpus = 'all';
       try {
         const res = await invoke('wslc/containers/run', params, { timeoutMs: 120000 });
         toast('success', t('toast.actionDone', { action: t('containers.run') }), res && (res.name || res.id) ? String(res.name || res.id) : '');
@@ -3132,6 +3443,9 @@ function openContainerManageDialog(id) {
     { icon: 'scroll', title: t('containers.action.logs'), act: 'containers.logs', data: { id } },
     { icon: 'terminal', title: t('containers.action.exec'), act: 'containers.exec', data: { id } },
     { icon: 'info', title: t('containers.action.inspect'), act: 'containers.inspect', data: { id } },
+    { icon:'link', title:wText('数据库连接','Database endpoints'),act:'containers.connections',data:{id} },
+    { icon:'upload',title:wText('上传文件','Upload file'),act:'containers.copy',data:{id,direction:'upload'} },
+    { icon:'download',title:wText('下载文件','Download file'),act:'containers.copy',data:{id,direction:'download'} },
     showDanger() ? { icon: 'alert', title: t('containers.action.kill'), act: 'containers.kill', data: { id } } : null,
     { icon: 'trash', title: t('containers.action.remove'), act: 'containers.remove', data: { id } },
   ].filter(Boolean);
@@ -3198,14 +3512,31 @@ async function pruneContainers() {
 }
 function openInspectDrawer(options) {
   openDrawer({ title: options.title, subtitle: options.subtitle || '', body: '<div>' + skeletonRows(6, 2) + '</div>', foot: '<span class="small faint">' + esc(options.method) + '</span>' });
+  const drawer = S.ui.drawer;
   invoke(options.method, options.params, { timeoutMs: 60000 }).then((res) => {
+    if (drawer !== S.ui.drawer) return;
     const raw = res && res.raw !== undefined ? res.raw : res;
-    const json = prettyJson(raw);
-    const body = (options.summary ? options.summary(res) : '') +
+    const isContainer = options.method === 'wslc/containers/inspect';
+    let hidden = false;
+    const json = isContainer ? JSON.stringify(raw, (key, value) => {
+      if (key.toLowerCase() !== 'env' || value == null) return value;
+      hidden = true;
+      if (!Array.isArray(value)) return '••••';
+      return value.map(item => {
+        const eq = typeof item === 'string' ? item.indexOf('=') : -1;
+        return eq > 0 ? item.slice(0, eq) + '=••••' : '••••';
+      });
+    }, 2) : prettyJson(raw);
+    const reveal = hidden ? '<label class="check mt12"><input type="checkbox" id="inspect-show-env">' +
+      esc(wText('显示并允许复制环境变量值（可能含密码）','Show and copy environment values (may contain passwords)')) + '</label>' : '';
+    const body = (options.summary ? options.summary(res) : '') + reveal +
       '<div class="drawer-section"><h3>' + icon('code', 'sm') + esc(t('common.inspect')) + '<span class="spacer"></span><button class="btn xs ghost" type="button" data-act="copy" data-copy-src="#inspect-json">' + icon('copy', 'sm') + esc(t('common.copy')) + '</button></h3>' +
       '<pre class="code-block json-view tall" id="inspect-json">' + esc(json) + '</pre></div>';
     updateDrawer({ body });
-  }).catch((error) => updateDrawer({ body: errorBannerHtml(error) }));
+    $('#inspect-show-env')?.addEventListener('change', event => {
+      if (S.ui.drawer === drawer) $('#inspect-json').textContent = event.target.checked ? prettyJson(raw) : json;
+    });
+  }).catch((error) => { if (drawer === S.ui.drawer) updateDrawer({ body: errorBannerHtml(error) }); });
 }
 /* ============================================================
    18. Images page
@@ -3240,7 +3571,8 @@ PAGE.images = {
         const actions = '<div class="row-actions">' +
           iconAction('info', t('images.inspect.title'), 'images.inspect', { ref }) +
           iconAction('tag', t('images.action.tag'), 'images.tag', { ref }) +
-          (advanced ? iconAction('upload', t('images.action.save'), 'images.save.one', { ref }) : '') +
+          (ref.includes('<none>') ? '' : iconAction('upload',wText('推送镜像','Push image'),'images.push',{ref})) +
+          (advanced ? iconAction('download', t('images.action.save'), 'images.save.one', { ref }) : '') +
           iconAction('trash', t('images.action.remove'), 'images.remove', { ref }) + '</div>';
         return '<tr data-resource-key="' + attr(img.id + ':' + img.repository + ':' + img.tag) + '">' +
           '<td><div class="cell-main"><span class="truncate" style="max-width:200px" title="' + attr(img.repository) + '">' + esc(img.repository || '<none>') + '</span></div><div class="cell-sub mono">' + esc(img.digest || '') + '</div></td>' +
@@ -3296,11 +3628,13 @@ function finishDialogJob(job) {
   }
 }
 async function startDialogJob(method, params, title) {
+  const dialog = S.ui.dialog;
   const job = await startJob(method, params, { title });
-  if (S.ui.dialog) {
+  if (dialog && S.ui.dialog === dialog) {
     S.ui.dialog.jobId = job.id;
     S.ui.dialog.jobStarted = true;
-    markDialogJobStatus(t('jobs.running'), 'run');
+    if (job.status === 'running') markDialogJobStatus(t('jobs.running'), 'run');
+    else finishDialogJob(job);
     const submit = $('#dialog-root [data-role=submit]');
     if (submit) submit.disabled = true;
   }
@@ -3329,12 +3663,13 @@ function openPullImageDialog(presetRef) {
 }
 function openBuildImageDialog() {
   showDialog({
+    pickers: {path:'folder',dockerfile:'open'},
     title: t('images.build.title'),
     subtitle: t('images.build.sub'),
     wide: true,
     body: '<div class="form-grid">' +
       '<div class="field full"><label>' + esc(t('images.form.contextPath')) + ' <span class="req">*</span></label><input class="ctl" name="path" placeholder="D:\\projects\\demo" spellcheck="false" /></div>' +
-      '<div class="field"><label>' + esc(t('images.form.tag')) + '</label><input class="ctl" name="tag" placeholder="demo:dev" spellcheck="false" /></div>' +
+      '<div class="field"><label>' + esc(t('images.form.tag')) + ' <span class="req">*</span></label><input class="ctl" name="tag" placeholder="demo:dev" spellcheck="false" /></div>' +
       '<div class="field"><label>' + esc(t('images.form.dockerfile')) + '</label><input class="ctl" name="dockerfile" placeholder="Dockerfile" spellcheck="false" /></div>' +
       '<div class="field full"><label>' + esc(t('images.form.buildArgs')) + '</label><textarea class="ctl" name="buildArgs" rows="2" placeholder="A=b" spellcheck="false"></textarea><span class="help">' + esc(t('images.form.buildArgsHint')) + '</span></div>' +
       '<div class="field"><label>' + esc(t('images.form.target')) + '</label><input class="ctl" name="target" placeholder="" spellcheck="false" /></div>' +
@@ -3342,7 +3677,7 @@ function openBuildImageDialog() {
     submitLabel: t('images.build'),
     onClose() {},
     async onSubmit(values) {
-      if (!values.path.trim()) { setDialogError({ message: t('common.required') }); return false; }
+      if (!values.path.trim() || !values.tag.trim()) { setDialogError({ message: t('common.required') }); return false; }
       const params = { path: values.path.trim() };
       if (values.tag.trim()) params.tag = values.tag.trim();
       if (values.dockerfile.trim()) params.dockerfile = values.dockerfile.trim();
@@ -3394,6 +3729,7 @@ async function pruneImages() {
 }
 function openSaveImagesDialog(presetRefs) {
   showDialog({
+    pickers: {path:'save'},
     title: t('images.save.title'),
     wide: true,
     body: '<div class="form-grid"><div class="field full"><label>' + esc(t('images.form.refs')) + ' <span class="req">*</span></label><textarea class="ctl" name="refs" rows="3" spellcheck="false">' + esc(presetRefs || '') + '</textarea><span class="help">' + esc(t('images.form.refsHint')) + '</span></div>' +
@@ -3410,6 +3746,7 @@ function openSaveImagesDialog(presetRefs) {
 }
 function openLoadImagesDialog() {
   showDialog({
+    pickers: {path:'open'},
     title: t('images.load.title'),
     body: '<div class="field"><label>' + esc(t('images.save.path')) + ' <span class="req">*</span></label><input class="ctl" name="path" placeholder="D:\\out\\images.tar" spellcheck="false" /></div>',
     submitLabel: t('images.load'),
@@ -3913,6 +4250,7 @@ async function saveIdle() {
   state.busy = true; renderPage({ force: true });
   try {
     const result = await invoke('system/wsl/idle/write', params);
+    if (!resourceConfigView.dirty) resourceConfigView.snapshot = null;
     state.policy = result.policy;
     state.restartRequired = state.restartRequired || result.restartRequired;
     toast('success', result.changed ? t('idle.pending') : t('idle.noChange'), result.backupPath || '');
@@ -3932,7 +4270,7 @@ PAGE.settings = {
       return '<div class="card"><div class="card-head" style="flex-wrap:wrap"><h3>' + esc(t(titleKey)) + '</h3>' +
         (meta ? '<span class="badge ' + (exists ? 'run' : 'stop') + '"><span class="dot"></span>' + esc(exists ? t('settings.file.exists') : t('settings.file.missing')) + '</span>' : '') +
         (dirty ? '<span class="badge warn" id="dirty-' + target + '">' + esc(t('settings.editor.unsaved')) + '</span>' : '<span id="dirty-' + target + '" hidden></span>') +
-        '<span class="spacer"></span><button class="btn xs ghost" type="button" data-act="settings.reload" data-target="' + target + '">' + icon('refresh', 'sm') + esc(t('settings.editor.reload')) + '</button></div>' +
+        '<span class="spacer"></span>' + labelAction('clock',wText('历史版本','History'),'settings.history',{target},'xs ghost') + '<button class="btn xs ghost" type="button" data-act="settings.reload" data-target="' + target + '">' + icon('refresh', 'sm') + esc(t('settings.editor.reload')) + '</button></div>' +
         '<div class="card-body"><div class="small muted" style="margin-bottom:8px">' + esc(t(descKey)) + '</div>' +
         (meta && meta.path ? '<div class="row wrap" style="gap:8px;margin-bottom:8px"><span class="chip mono" style="max-width:100%;overflow:hidden;text-overflow:ellipsis" title="' + attr(meta.path) + '">' + esc(meta.path) + '</span>' + (meta.bytes != null ? '<span class="small faint">' + esc(fmtBytes(meta.bytes)) + '</span>' : '') + '<span class="spacer"></span><button class="btn xs ghost" type="button" data-act="copy" data-copy="' + attr(meta.path || '') + '">' + icon('copy', 'sm') + '</button></div>' : '') +
         '<div class="editor-wrap"><textarea data-bind="editor" data-target="' + target + '" spellcheck="false" placeholder="' + attr(t('settings.editor.empty')) + '">' + esc(meta && meta.content != null ? meta.content : '') + '</textarea>' +
@@ -3981,6 +4319,47 @@ function configMeta(target) {
   return target === 'wslconfig' ? S.config.wslconfig : S.config.wslcSettings;
 }
 function configTargetName(target) { return target === 'wslconfig' ? 'wslconfig' : 'wslc'; }
+async function openConfigHistory(target) {
+  const dialog = S.ui.dialog;
+  const result = await invoke('system/config/history',{target:configTargetName(target)});
+  if (S.route !== 'settings' || dialog !== S.ui.dialog) return;
+  const rows = (result.files || []).map(file =>
+    '<div class="row wrap mt12"><div class="grow"><div class="mono review-text">'+esc(file.filename)+'</div><div class="small muted">'+esc(fmtDate(file.modified)+' · '+fmtBytes(file.bytes))+'</div></div>'+
+    labelAction('info',wText('对比','Compare'),'settings.compare',{target,filename:file.filename})+'</div>').join('');
+  showDialog({title:wText('配置历史','Configuration history'),body:rows || '<p>'+esc(wText('暂无自动备份','No backups available'))+'</p>',submitLabel:null});
+}
+function compareColumns(left,right,leftTitle,rightTitle) {
+  const half = (title,text) => '<div><h3>'+esc(title)+'</h3><pre class="code-block review-text">'+esc(text)+'</pre></div>';
+  return '<div class="preview-grid">'+half(leftTitle,left)+half(rightTitle,right)+'</div>';
+}
+async function compareConfig(target,filename) {
+  const current = S.ui.dialog;
+  const key = configTargetName(target);
+  const diff = await invoke('system/config/compare',{target:key,filename});
+  if (current !== S.ui.dialog) return;
+  const blocked = configDirty[target] || (key === 'wslconfig' && resourceConfigView.dirty);
+  const message = blocked ? wText('请先处理未保存的草稿。','Resolve unsaved drafts first.') :
+    wText('恢复前会备份当前文件。保存后请另行重启。','Current settings will be backed up. Restart separately after saving.');
+  showDialog({wide:true,title:wText('比较配置','Compare settings'),subtitle:filename,
+    body:compareColumns(diff.before,diff.after,wText('当前配置','Current'),wText('历史备份','Backup'))+'<p class="small muted">'+esc(message)+'</p>',
+    submitLabel:blocked || diff.before === diff.after ? null : wText('恢复此版本','Restore this version'),
+    async onSubmit(){
+      if (blocked || configDirty[target] || (key==='wslconfig' && resourceConfigView.dirty)) return false;
+      await invoke('system/config/write',{target:key,expectedRevision:diff.revision,content:diff.after});
+      if (key === 'wslconfig') { resourceConfigView.snapshot = null; S.idle.restartRequired = true; loadIdle(); }
+      await loadConfig({silent:true});
+      toast('success',wText('已恢复配置','Configuration restored'));
+    }});
+}
+async function mergeConfigDraft(target,content) {
+  const disk = (await invoke('system/config/read',{}, {timeoutMs:60000}))[target];
+  if (!disk || configMeta(target)?.content !== content || S.route !== 'settings') return;
+  showDialog({wide:true,title:wText('配置已被修改','Configuration changed'),
+    body:compareColumns(disk.content,content,wText('磁盘最新内容','On disk'),wText('未保存的草稿','Your draft'))+
+      '<div class="field mt12"><label>'+esc(wText('手动合并后载入编辑器，不会自动保存','Merge and load into the editor without saving'))+'</label><textarea class="ctl mono" rows="7" name="merged">'+esc(content)+'</textarea></div>',
+    submitLabel:wText('载入合并草稿','Load merged draft'),
+    onSubmit(v){ S.config[target] = {...disk,content:v.merged}; markConfigDirty(target,true); renderPage({force:true}); }});
+}
 async function saveConfigFile(target) {
   const area = $('.editor-wrap textarea[data-target="' + target + '"]');
   const content = area ? area.value : ((configMeta(target) || {}).content || '');
@@ -3993,9 +4372,12 @@ async function saveConfigFile(target) {
     markConfigDirty(target, false);
     if (res && res.backupPath) toast('success', t('settings.saved', { path: res.backupPath }));
     else toast('success', t('settings.savedNoBackup'));
-    if (target === 'wslconfig') { S.idle.restartRequired = true; loadIdle(); }
+    if (target === 'wslconfig') { if (!resourceConfigView.dirty) resourceConfigView.snapshot = null; S.idle.restartRequired = true; loadIdle(); }
     loadConfig({ silent: true });
-  } catch (error) { toast('error', t('err.title'), error.message); }
+  } catch (error) {
+    if (error.code === 'CONFLICT') await mergeConfigDraft(target,content);
+    else toast('error',t('err.title'),error.message);
+  }
 }
 /* ============================================================
    24. Event dispatch
@@ -4003,17 +4385,23 @@ async function saveConfigFile(target) {
 async function handleAction(act, el) {
   const data = el.dataset;
   switch (act) {
+    case 'sessions.refresh': {
+      const res = await invoke('wslc/sessions/list', {}, {timeoutMs:65000});
+      S.sessions = res.sessions || []; requestRender(); return;
+    }
+    case 'path.pick': await pickDialogPath(data); return;
     case 'diagnostics.run': await runDiagnostics(); return;
     case 'diagnostics.copy': if(diagnosticView.report) await copyText(JSON.stringify(diagnosticView.report,null,2)); return;
     case 'resources.read': await readResourceConfig(true); return;
     case 'resources.preview': await previewResourceConfig(); return;
     case 'resources.apply': await applyResourceConfig(); return;
 
+    case 'backups.plan': await previewBackup(); return;
+    case 'backups.relink': openRelink(data.id); return;
+    case 'backups.forget': await forgetBackup(data.id); return;
     case 'backups.create': openBackupCreate(); return;
     case 'backups.restore': openBackupRestore(data.id); return;
     case 'backups.verify': await startJob('backups/verify',{id:data.id}); return;
-    case 'folder.pick': {const r=await invoke('system/folder/select',{}, {timeoutMs:130000});const e=document.querySelector('#dialog-root [name="'+data.field+'"]');if(e&&r.path)e.value=r.path;return;}
-
     case 'project.open':
       try { await invoke('system/project/open', { target: data.target }); }
       catch (error) { toast('error', t('err.title'), error.message); }
@@ -4058,6 +4446,7 @@ async function handleAction(act, el) {
     case 'distros.wslconf': await reloadWslConf(data.name); return;
     /* ---- distros ---- */
     case 'distros.install': openInstallDistroDialog(); return;
+    case 'distros.online.retry': await loadOnline(); return;
     case 'distros.install.pick': {
       const input = $('#dialog-root input[name=name]');
       if (input) { input.value = data.name; input.focus(); }
@@ -4067,6 +4456,8 @@ async function handleAction(act, el) {
     case 'distros.start': case 'distros.stop': case 'distros.setDefault': case 'distros.terminal': case 'distros.explorer':
       await distroAction(data.name, act.split('.')[1]); return;
     case 'distros.detail': openDistroDetail(data.name); return;
+    case 'distros.readLive': openDistroDetail(data.name,true); return;
+    case 'distros.manage.move': { const dist = distroByName(data.name); if (dist) openMoveDialog(dist); return; }
     case 'distros.manage': { const dist = distroByName(data.name); if (dist) openDistroManageDialog(dist); return; }
     case 'distros.manage.setVersion': { const dist = distroByName(data.name); if (dist) { closeDialog('next'); setTimeout(() => openSetVersionDialog(dist), 160); } return; }
     case 'distros.manage.export': { const dist = distroByName(data.name); if (dist) { closeDialog('next'); setTimeout(() => openExportDistroDialog(dist), 160); } return; }
@@ -4085,13 +4476,16 @@ async function handleAction(act, el) {
     case 'containers.exec': openContainerExecDialog(data.id); return;
     case 'containers.inspect': {
       const container = containerById(data.id);
+      closeDialog('next');
       openInspectDrawer({
         title: t('containers.action.inspect'), subtitle: (container && (container.name || container.shortId)) || data.id,
         method: 'wslc/containers/inspect', params: { id: data.id },
-        summary: (res) => containerSummaryHtml(res && res.raw !== undefined ? res.raw : res),
+        summary: (res) => containerSummaryHtml(res && res.raw !== undefined ? res.raw : res) + labelAction('link',wText('数据库连接','Database endpoints'),'containers.connections',{id:data.id}),
       });
       return;
     }
+    case 'containers.connections': await openConnections(data.id); return;
+    case 'containers.copy': openContainerCopy(data.id,data.direction); return;
     case 'containers.manage': openContainerManageDialog(data.id); return;
     case 'containers.kill': closeDialog('next'); await containerKill(data.id); return;
     case 'containers.remove': closeDialog('next'); await removeContainer(data.id); return;
@@ -4105,6 +4499,7 @@ async function handleAction(act, el) {
     case 'images.pull': openPullImageDialog(); return;
     case 'images.build': openBuildImageDialog(); return;
     case 'images.prune': await pruneImages(); return;
+    case 'images.push': await pushImage(data.ref); return;
     case 'images.tag': openTagImageDialog(data.ref); return;
     case 'images.save': openSaveImagesDialog(); return;
     case 'images.save.one': openSaveImagesDialog(data.ref); return;
@@ -4163,6 +4558,8 @@ async function handleAction(act, el) {
       renderPage({ force: true });
       return;
     }
+    case 'settings.history': await openConfigHistory(data.target); return;
+    case 'settings.compare': await compareConfig(data.target,data.filename); return;
     case 'settings.reload': {
       const target = data.target;
       if (configDirty[target]) {
@@ -4202,6 +4599,7 @@ document.addEventListener('change', (event) => {
   const el = event.target.closest('[data-change]');
   if (!el) return;
   const kind = el.dataset.change;
+  if (kind === 'session') { switchSession(Number(el.value)); return; }
   if (kind === 'idle.mode') {
     S.idle.mode = el.value; S.idle.error = null;
     renderPage({ force: true });
@@ -4222,10 +4620,21 @@ document.addEventListener('change', (event) => {
   }
 });
 document.addEventListener('input', (event) => {
+  if (event.target.closest('#dialog-root') && $('#backup-estimate')) $('#backup-estimate').textContent = '';
   const el = event.target.closest('[data-bind]');
   if (!el) return;
   const bind = el.dataset.bind;
-  if (bind === 'workflow') { const view=el.dataset.view==='diagnostics'?diagnosticView:resourceConfigView;view.draft[el.dataset.key]=el.value;if(el.dataset.view==='resources'){view.dirty=true;view.preview=null;const button=document.querySelector('[data-act="resources.apply"]');if(button)button.disabled=true;}
+  if (bind === 'workflow') {
+    const view = el.dataset.view === 'diagnostics' ? diagnosticView : resourceConfigView;
+    view.draft[el.dataset.key] = el.value;
+    if (view === resourceConfigView) {
+      view.generation++;
+      view.dirty = true;
+      view.preview = null;
+      const button = $('[data-act="resources.apply"]');
+      if (button) button.disabled = true;
+      requestRender();
+    }
   } else if (bind === 'idle.value') {
     S.idle[el.dataset.key] = el.value;
   } else if (bind === 'filter') {
@@ -4271,6 +4680,9 @@ function containerSummaryHtml(raw) {
     [isZh() ? '启动时间' : 'Started at', state.StartedAt || state.startedAt || ''],
     [isZh() ? '进程 ID' : 'PID', state.Pid || state.pid || ''],
   ].filter(([, value]) => value !== undefined && value !== null && value !== '');
+  return detailRows(rows);
+}
+function detailRows(rows) {
   return '<div class="detail-list" style="margin-bottom:14px">' + rows.map(([label, value]) => '<div class="dl-row"><dt>' + esc(label) + '</dt><dd class="mono small">' + esc(value) + '</dd></div>').join('') + '</div>';
 }
 async function dashboardShutdown() {
@@ -4322,22 +4734,178 @@ const backupView = {items:[],directory:'',error:null};
 const wText = (zh,en) => isZh()?zh:en;
 async function loadBackups(){try{const r=await invoke('backups/list');backupView.items=r.backups||[];backupView.directory=r.defaultDirectory||'';backupView.error=null;}catch(e){backupView.error=e;}requestRender();}
 function workflowField(name,label,value,type='text'){return '<div class="field full"><label>'+esc(label)+'</label><input class="ctl" name="'+attr(name)+'" type="'+attr(type)+'" value="'+attr(value||'')+'" /></div>';}
-function folderField(name,label,value){return workflowField(name,label,value)+'<button type="button" class="btn xs" data-act="folder.pick" data-field="'+attr(name)+'">'+esc(wText('选择文件夹','Choose folder'))+'</button>';}
-PAGE.backups={enter(){loadBackups();loadDistros({silent:true});},refresh:loadBackups,html(){return pageShell('<div class="toolbar" data-resource-key="toolbar"><button class="btn primary" data-act="backups.create">'+esc(wText('创建备份','Create backup'))+'</button><span class="grow"></span><button class="btn" data-act="page.refresh">'+esc(t('common.refresh'))+'</button></div><div class="notice info">'+esc(wText('备份使用 SHA-256 校验。恢复必须使用新名称和新目录，不覆盖原发行版。运行中的数据库请先完成应用自身备份。','Backups use SHA-256 verification. Restore uses a new name and folder, preserving the source. Back up running databases at application level first.'))+'</div>'+ (backupView.error?errorBannerHtml(backupView.error):'')+'<div class="card mt16"><div class="table-scroll"><table class="table"><thead><tr><th>'+esc(wText('发行版 / 时间','Distribution / time'))+'</th><th>'+esc(wText('状态 / 大小','Status / size'))+'</th><th>'+esc(wText('备份文件','Archive'))+'</th><th>'+esc(wText('操作','Actions'))+'</th></tr></thead><tbody>'+backupView.items.map(r=>'<tr data-resource-key="'+attr(r.id)+'"><td>'+esc(r.name)+'<div class="cell-sub">'+esc(new Date(r.createdAt).toLocaleString())+'</div></td><td>'+esc(r.status)+'<div class="cell-sub">'+esc(fmtBytes(r.bytes))+' · '+esc(r.stage)+'</div></td><td><span class="path-text" title="'+attr(r.path)+'">'+esc(r.path)+'</span><div class="cell-sub">'+esc(r.message||'')+'</div></td><td><div class="row-actions"><button class="btn xs" data-act="backups.verify" data-id="'+attr(r.id)+'" '+(r.status==='completed'?'':'disabled')+'>'+esc(wText('校验','Verify'))+'</button><button class="btn xs" data-act="backups.restore" data-id="'+attr(r.id)+'" '+(r.status==='completed'?'':'disabled')+'>'+esc(wText('恢复 / 克隆','Restore / clone'))+'</button></div></td></tr>').join('')+'</tbody></table></div>'+(!backupView.items.length?'<div class="card-body muted">'+esc(wText('暂无备份。创建第一份备份后，可在这里校验和恢复。','No backups yet. Create an archive to verify and restore it here.'))+'</div>':'')+'</div>');}};
-function openBackupCreate(){showDialog({title:wText('创建发行版备份','Back up a distribution'),body:'<div class="field"><label>'+esc(wText('发行版','Distribution'))+'</label><select class="ctl" name="name">'+S.distros.items.map(d=>'<option value="'+attr(d.name)+'">'+esc(d.name)+'</option>').join('')+'</select></div>'+folderField('directory',wText('备份目录','Backup directory'),backupView.directory)+'<label class="check mt16"><input type="checkbox" name="stopBeforeBackup">'+esc(wText('若正在运行，先停止该发行版（会中断其中的服务）','Stop this distribution first if running (interrupts its services)'))+'</label>',onSubmit:async v=>{try{await startJob('backups/create',{name:v.name,directory:v.directory,stopBeforeBackup:!!v.stopBeforeBackup});closeDialog('started');loadBackups();}catch(e){setDialogError(e);}return false;}});}
-function openBackupRestore(id){const r=backupView.items.find(r=>r.id===id);if(!r)return;showDialog({title:wText('恢复为新发行版','Restore as a new distribution'),body:'<div class="notice info">'+esc(wText('先校验文件，再导入并验证启动。失败时保留新发行版和文件供检查；不会删除原发行版。','Verify, import, then test startup. Failures preserve the new distribution and files for inspection. The source is never deleted.'))+'</div>'+workflowField('name',wText('新发行版名称','New distribution name'),r.name+'-restored')+workflowField('location',wText('新安装目录（必须尚不存在）','New install folder (must not exist)'),''),onSubmit:async v=>{try{await startJob('backups/restore',{id,name:v.name,location:v.location});closeDialog('started');}catch(e){setDialogError(e);}return false;}});}
+function backupRow(r) {
+  const full = r.status === 'completed';
+  const checked = r.verifiedAt ? wText('上次校验 ','Last verified ')+fmtDate(r.verifiedAt) : '';
+  const action = (name,label,enabled=true) => '<button type="button" class="btn xs" data-act="backups.'+name+'" data-id="'+attr(r.id)+'" '+(enabled?'':'disabled')+'>'+esc(label)+'</button>';
+  return '<tr data-resource-key="'+attr(r.id)+'"><td>'+esc(r.name)+'<div class="cell-sub">'+esc(fmtDate(r.createdAt))+'</div></td>'+
+    '<td>'+esc(r.status)+'<div class="cell-sub">'+esc(fmtBytes(r.bytes)+' · '+r.stage)+'</div><div class="cell-sub">'+esc(checked)+'</div></td>'+
+    '<td><span class="path-text" title="'+attr(r.path)+'">'+esc(r.path)+'</span><div class="cell-sub">'+esc(r.message || '')+'</div></td>'+
+    '<td><div class="row-actions wrap">'+action('verify',wText('校验','Verify'),full)+action('restore',wText('恢复 / 克隆','Restore / clone'),full)+
+    action('relink',wText('重新关联','Relink'),full)+action('forget',wText('移除记录','Forget'),r.status!=='running')+'</div></td></tr>';
+}
+PAGE.backups = {
+  enter(){loadBackups();loadDistros({silent:true});}, refresh:loadBackups,
+  html(){
+    const heading = [wText('发行版 / 时间','Distribution / time'),wText('状态 / 大小','Status / size'),wText('备份文件','Archive'),wText('操作','Actions')];
+    const table = '<div class="table-scroll"><table class="table"><thead><tr>'+heading.map(x=>'<th>'+esc(x)+'</th>').join('')+
+      '</tr></thead><tbody>'+backupView.items.map(backupRow).join('')+'</tbody></table></div>';
+    return pageShell('<div class="toolbar" data-resource-key="toolbar">'+labelAction('download',wText('创建备份','Create backup'),'backups.create',{},'primary')+
+      '<span class="grow"></span>'+labelAction('refresh',t('common.refresh'),'page.refresh')+'</div>'+
+      '<div class="notice info">'+esc(wText('备份使用 SHA-256 校验。恢复必须使用新名称和新目录，不覆盖原发行版。运行中的数据库请先完成应用自身备份。','SHA-256 verification protects archives. Restore to a new name and folder. Back up running databases separately.'))+'</div>'+
+      (backupView.error?errorBannerHtml(backupView.error):'')+'<div class="card mt16">'+(backupView.items.length?table:
+        '<div class="card-body muted">'+esc(wText('暂无备份。创建第一个发行版备份后，它会显示在这里。','No archives yet. Create your first backup.'))+'</div>')+'</div>');
+  }
+};
+async function previewBackup() {
+  const dialog = S.ui.dialog;
+  const {name,directory} = dialogValues();
+  const box = $('#backup-estimate');
+  if (!name || !box) return;
+  box.textContent = t('common.loading');
+  try {
+    const info = await invoke('backups/plan',{name,directory},{timeoutMs:90000});
+    if (dialog !== S.ui.dialog || name !== dialogValues().name || directory !== dialogValues().directory) return;
+    const basis = info.basis === 'archive' ? wText('上次归档','Last archive') : wText('VHD 文件长度','VHD length');
+    box.textContent = wText('磁盘可用 ','Free ')+fmtBytes(info.freeBytes)+' · '+
+      (info.estimatedBytes ? basis+' '+fmtBytes(info.estimatedBytes) : wText('未知大小','Unknown size'))+
+      (info.freeBytes < Math.max(info.estimatedBytes,512*1024*1024) ? wText('，空间可能不足。',' · Space may be insufficient.') : wText('，实际大小可能不同。',' · Actual size may differ.'));
+  } catch (e) {
+    if (dialog === S.ui.dialog && name === dialogValues().name && directory === dialogValues().directory) box.textContent = e.message;
+  }
+}
+function openBackupCreate() {
+  showDialog({title:wText('创建发行版备份','Back up a distribution'),pickers:{directory:'folder'},
+    body:'<div class="form-grid"><div class="field full"><label>'+esc(wText('发行版','Distribution'))+'</label><select class="ctl" name="name">'+
+      S.distros.items.map(d=>'<option value="'+attr(d.name)+'">'+esc(d.name)+'</option>').join('')+'</select></div>'+
+      workflowField('directory',wText('备份目录','Backup directory'),backupView.directory)+'</div>'+
+      '<div class="row wrap mt12">'+labelAction('disc',wText('检查空间','Check space'),'backups.plan')+'<span class="small muted" id="backup-estimate"></span></div>'+
+      '<label class="check mt16"><input type="checkbox" name="stopBeforeBackup">'+esc(wText('若正在运行，先停止该发行版（会中断其中的服务）','Stop this distribution first if running (interrupts its services)'))+'</label>',
+    async onSubmit(v) {
+      if (!v.name) { setDialogError({message:t('common.required')}); return false; }
+      await startJob('backups/create',{name:v.name,directory:v.directory,stopBeforeBackup:!!v.stopBeforeBackup});
+      loadBackups();
+    }});
+}
+function openBackupRestore(id) {
+  const r=backupView.items.find(r=>r.id===id);
+  if (!r) return;
+  showDialog({title:wText('恢复为新发行版','Restore as a new distribution'),pickers:{location:'parent'},
+    body:'<div class="notice info">'+esc(wText('先校验文件，再导入并验证启动。失败时保留新发行版和文件供检查；不会删除原发行版。','Verify, import, then test startup. Failures preserve the new distribution and files for inspection. The source is never deleted.'))+'</div>'+
+      '<div class="form-grid mt12">'+workflowField('name',wText('新发行版名称','New distribution name'),r.name+'-restored')+
+      workflowField('location',wText('新安装目录（必须尚不存在）','New install folder (must not exist)'),'')+'</div>',
+    async onSubmit(v) {await startJob('backups/restore',{id,name:v.name,location:v.location});}});
+}
+function openRelink(id) {
+  showDialog({title:wText('重新关联归档','Relink archive'),pickers:{path:'open'},
+    body:workflowField('path',wText('选择移动后的归档文件，校验通过后更新记录','Choose the moved archive. The record changes only after verification.'),''),
+    async onSubmit(v){await startJob('backups/relink',{id,path:v.path.trim()});}});
+}
+async function forgetBackup(id) {
+  const r=backupView.items.find(item=>item.id===id);
+  if (!r || !await confirmAction({title:wText('移除备份记录','Forget archive'),message:r.name+' · '+r.path,
+    warning:wText('将丢失此记录的校验信息和恢复入口。归档文件会保留。','This removes verification metadata and restore access. The archive file will remain.')})) return;
+  await invoke('backups/forget',{id}); await loadBackups();
+}
 
 const diagnosticView={draft:{registry:'',ports:'5432,6379'},report:null,error:null,busy:false};
-const resourceConfigView={draft:{memoryMB:'',processors:'',swapMB:''},snapshot:null,preview:null,dirty:false,error:null,busy:false};
-function workflowInput(view,key,label,type='text'){const state=view==='diagnostics'?diagnosticView:resourceConfigView;return '<div class="field"><label>'+esc(label)+'</label><input class="ctl" type="'+type+'" data-bind="workflow" data-view="'+view+'" data-key="'+key+'" data-focus-key="'+view+'-'+key+'" value="'+attr(state.draft[key])+'" /></div>';}
+const resourceConfigView={generation:0,draft:{memoryMB:'',processors:'',swapMB:''},snapshot:null,preview:null,dirty:false,error:null,busy:false};
+function workflowInput(view, key, label, type = 'text') {
+  const state = view === 'diagnostics' ? diagnosticView : resourceConfigView;
+  const disabled = view === 'resources' && (!state.snapshot || state.busy);
+  return '<div class="field"><label>' + esc(label) + '</label><input class="ctl" type="' + type +
+    '" data-bind="workflow" data-view="' + view + '" data-key="' + key + '" data-focus-key="' + view + '-' + key +
+    '" value="' + attr(state.draft[key]) + '"' + (disabled ? ' disabled' : '') + ' /></div>';
+}
 async function runDiagnostics(){if(diagnosticView.busy)return;diagnosticView.busy=true;diagnosticView.error=null;requestRender();try{const ports=diagnosticView.draft.ports.split(/[,，\s]+/).filter(Boolean).map(Number);diagnosticView.report=await invoke('diagnostics/run',{registry:diagnosticView.draft.registry.trim(),ports},{timeoutMs:60000});}catch(e){diagnosticView.error=e;}finally{diagnosticView.busy=false;requestRender();}}
 PAGE.diagnostics={enter(){},refresh:runDiagnostics,html(){const v=diagnosticView;return pageShell('<div class="card"><div class="card-body"><div class="form-grid">'+workflowInput('diagnostics','registry',wText('注册表主机（可选，不发送凭据）','Registry host (optional, no credentials sent)'))+workflowInput('diagnostics','ports',wText('回环端口（逗号分隔）','Loopback ports (comma separated)'))+'</div><div class="row mt16"><button class="btn primary" data-act="diagnostics.run" '+(v.busy?'disabled':'')+'>'+esc(v.busy?wText('检查中…','Checking…'):wText('开始诊断','Run diagnostics'))+'</button><button class="btn" data-act="diagnostics.copy" '+(!v.report?'disabled':'')+'>'+esc(wText('复制脱敏报告','Copy redacted report'))+'</button></div></div></div>'+ (v.error?errorBannerHtml(v.error):'')+(v.report?'<div class="card mt16"><div class="card-body"><p class="small muted">'+esc(v.report.scope)+'</p>'+v.report.checks.map(c=>'<div class="dl-row"><dt>'+esc(c.id)+'<div class="cell-sub">'+esc(new Date(c.checkedAt).toLocaleTimeString())+'</div></dt><dd><span class="badge '+(c.status==='ok'?'run':'warn')+'">'+esc(c.status)+'</span><p>'+esc(c.evidence)+'</p><p class="small muted">'+esc(c.action)+'</p></dd></div>').join('')+'</div></div>':'<p class="muted mt16">'+esc(wText('检查不会自动修复或关闭 WSL。报告省略用户名、本地路径、凭据和原始错误输出。','Checks do not repair or shut down WSL. Reports omit usernames, local paths, credentials and raw errors.'))+'</p>'));}};
 function sizeInMB(text){const m=String(text||'').match(/^(\d+)\s*(MB|GB)?$/i);return m?String(Number(m[1])*(String(m[2]).toUpperCase()==='GB'?1024:1)):'';}
-async function readResourceConfig(confirmDraft=false){if(confirmDraft&&resourceConfigView.dirty&&!await confirmAction({title:wText('重新读取','Reload'),message:wText('放弃未保存的资源配置草稿？','Discard unsaved resource settings?'),danger:false}))return;try{const r=await invoke('system/resources/read');Object.assign(resourceConfigView,{snapshot:r,draft:{memoryMB:sizeInMB(r.values.memory),processors:r.values.processors||'',swapMB:sizeInMB(r.values.swap)},dirty:false,preview:null,error:null});}catch(e){resourceConfigView.error=e;}requestRender();}
-function resourceConfigParams(){const v=resourceConfigView;const p={expectedRevision:v.snapshot.revision};for(const key of ['memoryMB','processors','swapMB'])if(v.draft[key].trim()!=='')p[key]=Number(v.draft[key]);return p;}
-async function previewResourceConfig(){try{resourceConfigView.preview=await invoke('system/resources/preview',resourceConfigParams());resourceConfigView.error=null;}catch(e){resourceConfigView.error=e;}requestRender();}
-async function applyResourceConfig(){const v=resourceConfigView;if(!v.preview||v.busy)return;if(!await confirmAction({title:wText('保存资源配置','Save resource settings'),message:wText('影响当前用户的全部 WSL 2 发行版。仅保存配置，不会自动重启；需另行关闭 WSL 后生效。','Affects all WSL 2 distributions for this user. Saves only; a separate WSL shutdown is required.'),danger:false}))return;v.busy=true;try{await invoke('system/resources/apply',resourceConfigParams());toast('success',wText('已保存，重启 WSL 后生效','Saved; restart WSL to apply'));await readResourceConfig();}catch(e){v.error=e;}finally{v.busy=false;requestRender();}}
-PAGE.resources={enter(){if(!resourceConfigView.snapshot)readResourceConfig();},refresh(){readResourceConfig(true);},html(){const v=resourceConfigView;return pageShell('<div class="card"><div class="card-body"><p class="notice info">'+esc(wText('留空恢复 WSL 默认值。交换空间填 0 可禁用。预览仅修改这三个设置，保留其他内容与注释；保存不会自动重启。','Blank fields restore WSL defaults; swap 0 disables swap. Only these three settings change; other content and comments are retained. Saving never restarts WSL.'))+'</p><div class="form-grid mt16">'+workflowInput('resources','memoryMB',wText('内存上限（MiB）','Memory limit (MiB)'),'number')+workflowInput('resources','processors',wText('CPU 数量','CPU count'),'number')+workflowInput('resources','swapMB',wText('交换空间（MiB）','Swap (MiB)'),'number')+'</div><div class="row mt16"><button class="btn" data-act="resources.read">'+esc(wText('重新读取','Reload'))+'</button><button class="btn primary" data-act="resources.preview" '+(!v.snapshot?'disabled':'')+'>'+esc(wText('预览修改','Preview changes'))+'</button><button class="btn" data-act="resources.apply" '+(!v.preview||!v.preview.changed||v.busy?'disabled':'')+'>'+esc(wText('保存配置','Save changes'))+'</button></div></div></div>'+(v.error?errorBannerHtml(v.error):'')+(v.preview?'<div class="split mt16"><div class="card"><div class="card-body"><h3>'+esc(wText('保存前','Before'))+'</h3><pre class="code-block">'+esc(v.preview.before)+'</pre></div></div><div class="card"><div class="card-body"><h3>'+esc(wText('保存后','After'))+'</h3><pre class="code-block">'+esc(v.preview.after)+'</pre></div></div></div>':''));}};
+async function readResourceConfig(confirmDraft = false) {
+  const v = resourceConfigView;
+  if (confirmDraft && v.dirty && !await confirmAction({title:wText('重新读取','Reload'),message:wText('放弃未保存的资源配置草稿？','Discard unsaved resource settings?'),danger:false})) return;
+  const generation = ++v.generation;
+  v.preview = null;
+  try {
+    const r = await invoke('system/resources/read');
+    if (generation !== v.generation) return;
+    const draft = {memoryMB:sizeInMB(r.values.memory), processors:r.values.processors || '', swapMB:sizeInMB(r.values.swap)};
+    if ((r.values.memory && !draft.memoryMB) || (r.values.swap && !draft.swapMB)) {
+      v.snapshot = null;
+      throw new Error(wText('无法识别原配置单位，请在设置中检查原文。','Unsupported units. Review the raw configuration in Settings.'));
+    }
+    Object.assign(v,{snapshot:r,draft,dirty:false,error:null});
+  } catch (e) { if (generation === v.generation) v.error = e; }
+  requestRender();
+}
+function resourceConfigParams() {
+  const v = resourceConfigView;
+  const params = {expectedRevision:v.snapshot.revision};
+  for (const key of ['memoryMB','processors','swapMB']) {
+    if (v.draft[key].trim() !== '') params[key] = Number(v.draft[key]);
+  }
+  return params;
+}
+async function previewResourceConfig() {
+  const v = resourceConfigView;
+  if (!v.snapshot || v.busy) return;
+  const generation = ++v.generation;
+  const params = resourceConfigParams();
+  v.preview = null;
+  requestRender();
+  try {
+    const preview = await invoke('system/resources/preview',params);
+    if (generation !== v.generation || params.expectedRevision !== preview.revision) return;
+    v.preview = {...preview,params,generation};
+    v.error = null;
+  } catch (e) { if (generation === v.generation) v.error = e; }
+  requestRender();
+}
+async function applyResourceConfig() {
+  const v = resourceConfigView;
+  const preview = v.preview;
+  if (!preview?.changed || v.busy) return;
+  if (configDirty.wslconfig) { toast('warn', t('idle.dirty')); return; }
+  if (!await confirmAction({title:wText('保存资源配置','Save resource settings'),message:wText('影响当前用户的全部 WSL 2 发行版。保存后需另行重启 WSL。','Affects all WSL 2 distributions. Restart WSL separately to apply.'),danger:false})) return;
+  if (preview !== v.preview || preview.generation !== v.generation || JSON.stringify(preview.params) !== JSON.stringify(resourceConfigParams())) return;
+  v.busy = true;
+  requestRender();
+  try {
+    await invoke('system/resources/apply',preview.params);
+    toast('success',wText('已保存，重启 WSL 后生效','Saved. Restart WSL to apply.'));
+    S.idle.restartRequired = true;
+    if (S.config.status !== 'idle') loadConfig({silent:true});
+    if (v.generation === preview.generation) await readResourceConfig();
+  } catch (e) { v.error = e; v.preview = null; }
+  finally { v.busy = false; requestRender(); }
+}
+PAGE.resources = {
+  enter() { if (!resourceConfigView.snapshot) readResourceConfig(); },
+  refresh() { readResourceConfig(true); },
+  html() {
+    const v = resourceConfigView;
+    const button = (action, label, disabled, cls = '') =>
+      '<button class="btn '+cls+'" data-act="resources.'+action+'"'+(disabled ? ' disabled' : '')+'>'+esc(label)+'</button>';
+    const note = wText(
+      '留空恢复 WSL 默认值，交换空间填 0 可禁用。其他配置与注释会保留，保存后需自行重启。',
+      'Blank fields restore WSL defaults. Set swap to 0 to disable it. Other settings and comments are preserved. Restart WSL separately.'
+    );
+    const fields =
+      workflowInput('resources','memoryMB',wText('内存上限（MiB）','Memory limit (MiB)'),'number') +
+      workflowInput('resources','processors',wText('CPU 数量','CPU count'),'number') +
+      workflowInput('resources','swapMB',wText('交换空间（MiB）','Swap (MiB)'),'number');
+    const actions =
+      button('read',wText('重新读取','Reload'),v.busy) +
+      button('preview',wText('预览修改','Preview changes'),!v.snapshot || v.busy,'primary') +
+      button('apply',wText('保存配置','Save changes'),!v.preview?.changed || v.busy);
+    const panel = (title, content) => '<div class="card"><div class="card-body"><h3>'+esc(title)+'</h3>'+
+      '<pre class="code-block">'+esc(content)+'</pre></div></div>';
+    const comparison = v.preview ? '<div class="split mt16">' +
+      panel(wText('保存前','Before'),v.preview.before) + panel(wText('保存后','After'),v.preview.after) + '</div>' : '';
+    return pageShell('<div class="card"><div class="card-body"><p class="notice info">'+esc(note)+'</p>' +
+      '<div class="form-grid mt16">'+fields+'</div><div class="row wrap mt16">'+actions+'</div></div></div>' +
+      (v.error ? errorBannerHtml(v.error) : '') + comparison);
+  },
+};
 async function startApp() {
   applyTheme();
   if (!HOST || typeof HOST.invoke !== 'function') { showUnsupported(); return; }
